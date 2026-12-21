@@ -164,6 +164,17 @@ vercel env add AUTH_TRUST_HOST production preview development   # value: true
 
 ### 3. Deploy
 
+Production deploys automatically on every push to `main` (Git integration). Preview deployments are **skipped**:
+preview builds have no database, so `next build` fails while prerendering. This is the project's
+*Ignored Build Step* (Vercel → Settings → Git):
+
+```sh
+echo "ignored-build-step: VERCEL_ENV=$VERCEL_ENV ref=$VERCEL_GIT_COMMIT_REF"; if [ "$VERCEL_ENV" = "production" ] || [ "$VERCEL_GIT_COMMIT_REF" = "main" ]; then echo build; exit 1; else echo skip-preview; exit 0; fi
+```
+
+Exit 1 builds, exit 0 skips. A skipped deployment shows as "Canceled by Ignored Build Step" and its GitHub status
+is still `success`, so check the deployment itself (`vercel ls`) to confirm production really built. Manual deploy:
+
 ```bash
 vercel deploy --prod
 ```
