@@ -6,6 +6,7 @@ import {
   findAll,
   getById,
   nextOrder,
+  questionOut,
   relId,
   studyOut,
   subjectOut,
@@ -13,7 +14,7 @@ import {
 } from '@/lib/mcp/content'
 import { audit, defineTool, diffFields, ToolError, type ToolContext } from '@/lib/mcp/tool-kit'
 
-// Studies → subjects → topics: the deck structure cards hang off.
+// Studies → subjects → topics: the deck structure cards (and test-bank questions) hang off.
 
 const id = z.string().trim().min(1).max(64)
 const title = z.string().trim().min(1).max(200)
@@ -46,31 +47,47 @@ async function deleteCardsWhere(ctx: ToolContext, where: Record<string, any>) {
   return cards.map((c) => cardOut(c))
 }
 
+/** Deletes test-bank questions matching `where`; their progress goes with them (collection hook). */
+async function deleteQuestionsWhere(ctx: ToolContext, where: Record<string, any>) {
+  const { payload, opts } = await as(ctx)
+  const questions = await findAll(payload, opts, 'questions', where)
+  if (questions.length === 0) return []
+  await payload.delete({ collection: 'questions', where: { id: { in: questions.map((q) => q.id) } }, ...opts } as any)
+  return questions.map((q) => questionOut(q))
+}
+
 export const structureTools = [
   // ─── Read ───────────────────────────────────────────────────────────────
   defineTool({
     name: 'list_studies',
     title: 'List studies',
-    description: 'All studies (top-level decks) with their subject and card counts. Start here.',
+    description: 'All studies (top-level decks) with their subject, card and test-question counts. Start here.',
     access: 'read',
     input: {},
     handler: async (_args, ctx) => {
       const { payload, opts } = await as(ctx)
-      const [studies, subjects, cards] = await Promise.all([
+      const [studies, subjects, cards, questions] = await Promise.all([
         findAll(payload, opts, 'studies', {}),
         findAll(payload, { ...opts, select: { study: true } }, 'subjects', {}),
         findAll(payload, { ...opts, select: { subject: true } }, 'cards', {}),
+        findAll(payload, { ...opts, select: { subject: true } }, 'questions', {}),
       ])
       const studyOfSubject = new Map(subjects.map((s) => [String(s.id), relId(s.study)]))
-      const cardsPerStudy = new Map<string, number>()
-      for (const card of cards) {
-        const study = studyOfSubject.get(relId(card.subject) ?? '')
-        if (study) cardsPerStudy.set(study, (cardsPerStudy.get(study) ?? 0) + 1)
+      const perStudy = (rows: Array<Record<string, any>>) => {
+        const counts = new Map<string, number>()
+        for (const row of rows) {
+          const study = studyOfSubject.get(relId(row.subject) ?? '')
+          if (study) counts.set(study, (counts.get(study) ?? 0) + 1)
+        }
+        return counts
       }
+      const cardsPerStudy = perStudy(cards)
+      const questionsPerStudy = perStudy(questions)
       return studies.map((s) => ({
         ...studyOut(s),
         subject_count: subjects.filter((sub) => relId(sub.study) === String(s.id)).length,
         card_count: cardsPerStudy.get(String(s.id)) ?? 0,
+        question_count: questionsPerStudy.get(String(s.id)) ?? 0,
       }))
     },
   }),
@@ -79,7 +96,7 @@ export const structureTools = [
     name: 'get_study',
     title: 'Get study structure',
     description:
-      'One study with its full structure: subjects (with mode flat/topical), their topics, and card counts at every level. Use the ids from here for list_cards and create_cards.',
+      'One study with its full structure: subjects (with mode flat/topical), their topics, and card and test-question counts at every level. Use the ids from here for list_cards / create_cards and list_questions / create_questions.',
     access: 'read',
     input: { study_id: id },
     handler: async ({ study_id }, ctx) => {
@@ -87,23 +104,30 @@ export const structureTools = [
       const study = await getById(payload, opts, 'studies', study_id, 'Study')
       const subjects = await findAll(payload, opts, 'subjects', { study: { equals: study_id } })
       const subjectIds = subjects.map((s) => s.id)
-      const [topics, cards] = subjectIds.length
+      const [topics, cards, questions] = subjectIds.length
         ? await Promise.all([
             findAll(payload, opts, 'topics', { subject: { in: subjectIds } }),
             findAll(payload, { ...opts, select: { subject: true, topic: true } }, 'cards', { subject: { in: subjectIds } }),
+            findAll(payload, { ...opts, select: { subject: true, topic: true } }, 'questions', { subject: { in: subjectIds } }),
           ])
-        : [[], []]
-      const count = (key: 'subject' | 'topic', value: string) => cards.filter((c) => relId(c[key]) === value).length
+        : [[], [], []]
+      const count = (rows: Array<Record<string, any>>, key: 'subject' | 'topic', value: string) =>
+        rows.filter((c) => relId(c[key]) === value).length
       return {
         ...studyOut(study),
         subjects: subjects.map((s) => ({
           ...subjectOut(s),
-          card_count: count('subject', String(s.id)),
+          card_count: count(cards, 'subject', String(s.id)),
+          question_count: count(questions, 'subject', String(s.id)),
           topics:
             s.mode === 'topical'
               ? topics
                   .filter((t) => relId(t.subject) === String(s.id))
-                  .map((t) => ({ ...topicOut(t), card_count: count('topic', String(t.id)) }))
+                  .map((t) => ({
+                    ...topicOut(t),
+                    card_count: count(cards, 'topic', String(t.id)),
+                    question_count: count(questions, 'topic', String(t.id)),
+                  }))
               : undefined,
         })),
       }
@@ -263,7 +287,7 @@ export const structureTools = [
     name: 'delete_subject',
     title: 'Delete subject',
     description:
-      'Delete a subject. If it still has topics or cards, pass cascade: true to delete them too (with everyone’s study progress on those cards). Run with dry_run first to see the counts.',
+      'Delete a subject. If it still has topics, cards or test questions, pass cascade: true to delete them too (with everyone’s study progress on them). Run with dry_run first to see the counts.',
     access: 'delete',
     input: { subject_id: id, cascade: z.boolean().optional(), dry_run: dryRun },
     handler: async ({ subject_id, cascade, dry_run }, ctx) => {
@@ -272,16 +296,20 @@ export const structureTools = [
       const cards = await countCards(ctx, { subject: { equals: subject_id } })
       const topics = (await payload.count({ collection: 'topics', where: { subject: { equals: subject_id } }, ...opts } as any))
         .totalDocs
-      const alsoDeleted = { cards, topics }
-      if ((cards > 0 || topics > 0) && !cascade && !dry_run) {
+      const questions = (
+        await payload.count({ collection: 'questions', where: { subject: { equals: subject_id } }, ...opts } as any)
+      ).totalDocs
+      const alsoDeleted = { cards, topics, questions }
+      if ((cards > 0 || topics > 0 || questions > 0) && !cascade && !dry_run) {
         throw new ToolError(
-          `Subject "${before.title}" has ${topics} topic(s) and ${cards} card(s). Pass cascade: true to delete them as well.`,
+          `Subject "${before.title}" has ${topics} topic(s), ${cards} card(s) and ${questions} test question(s). Pass cascade: true to delete them as well.`,
         )
       }
       if (dry_run) return { dry_run: true, would_delete: before, also_deleted: alsoDeleted }
 
       const deletedTopics = (await findAll(payload, opts, 'topics', { subject: { equals: subject_id } })).map(topicOut)
       const deletedCards = await deleteCardsWhere(ctx, { subject: { equals: subject_id } })
+      const deletedQuestions = await deleteQuestionsWhere(ctx, { subject: { equals: subject_id } })
       if (topics > 0) await payload.delete({ collection: 'topics', where: { subject: { equals: subject_id } }, ...opts } as any)
       await payload.delete({ collection: 'subjects', id: subject_id, ...opts } as any)
       await audit(ctx, {
@@ -289,7 +317,7 @@ export const structureTools = [
         action: 'delete',
         collection: 'subjects',
         documentId: subject_id,
-        before: { ...before, deleted_topics: deletedTopics, deleted_cards: deletedCards },
+        before: { ...before, deleted_topics: deletedTopics, deleted_cards: deletedCards, deleted_questions: deletedQuestions },
       })
       return { deleted: before, also_deleted: alsoDeleted }
     },
@@ -347,27 +375,32 @@ export const structureTools = [
     name: 'delete_topic',
     title: 'Delete topic',
     description:
-      'Delete a topic. If it has cards, pass cascade: true to delete them too (with their study progress), or move them first with update_cards.',
+      'Delete a topic. If it has cards, pass cascade: true to delete them too (with their study progress), or move them first with update_cards. Test questions in the topic are kept: they stay in the subject with no topic.',
     access: 'delete',
     input: { topic_id: id, cascade: z.boolean().optional(), dry_run: dryRun },
     handler: async ({ topic_id, cascade, dry_run }, ctx) => {
       const { payload, opts } = await as(ctx)
       const before = topicOut(await getById(payload, opts, 'topics', topic_id, 'Topic'))
       const cards = await countCards(ctx, { topic: { equals: topic_id } })
+      const questions = (await payload.count({ collection: 'questions', where: { topic: { equals: topic_id } }, ...opts } as any))
+        .totalDocs
       if (cards > 0 && !cascade && !dry_run) {
         throw new ToolError(`Topic "${before.title}" has ${cards} card(s). Pass cascade: true to delete them as well.`)
       }
-      if (dry_run) return { dry_run: true, would_delete: before, also_deleted: { cards } }
+      if (dry_run) return { dry_run: true, would_delete: before, also_deleted: { cards }, questions_detached: questions }
       const deletedCards = await deleteCardsWhere(ctx, { topic: { equals: topic_id } })
+      if (questions > 0) {
+        await payload.update({ collection: 'questions', where: { topic: { equals: topic_id } }, data: { topic: null }, ...opts } as any)
+      }
       await payload.delete({ collection: 'topics', id: topic_id, ...opts } as any)
       await audit(ctx, {
         tool: 'delete_topic',
         action: 'delete',
         collection: 'topics',
         documentId: topic_id,
-        before: { ...before, deleted_cards: deletedCards },
+        before: { ...before, deleted_cards: deletedCards, detached_questions: questions },
       })
-      return { deleted: before, also_deleted: { cards } }
+      return { deleted: before, also_deleted: { cards }, questions_detached: questions }
     },
   }),
 ]

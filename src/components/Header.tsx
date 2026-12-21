@@ -59,11 +59,11 @@ export function Header({ user }: { user: AppUser }) {
       <div className="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <Link
           href="/app"
-          className="font-semibold tracking-tight text-[color:var(--color-text)] hover:text-[color:var(--color-accent-bright)] transition"
+          className="shrink-0 font-semibold tracking-tight text-[color:var(--color-text)] hover:text-[color:var(--color-accent-bright)] transition"
         >
           {t('app.title')}
         </Link>
-        <nav className="flex items-center gap-1 text-sm">
+        <nav className="flex min-w-0 items-center gap-1 overflow-x-auto text-sm">
           <Link
             href="/app/stats"
             className="px-3 py-1.5 rounded-md hover:bg-[color:var(--color-bg-hover)] text-[color:var(--color-text-dim)] hover:text-[color:var(--color-text)]"

@@ -9,6 +9,8 @@ import { buildConfig } from 'payload'
 
 import { Cards } from '@/collections/Cards'
 import { Progress } from '@/collections/Progress'
+import { QuestionProgress } from '@/collections/QuestionProgress'
+import { Questions } from '@/collections/Questions'
 import { Studies } from '@/collections/Studies'
 import { Subjects } from '@/collections/Subjects'
 import { Topics } from '@/collections/Topics'
@@ -107,7 +109,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Studies, Subjects, Topics, Cards, Progress],
+  collections: [Users, Studies, Subjects, Topics, Cards, Questions, Progress, QuestionProgress],
   // Default editor for non-card rich text (currently unused but registered for future fields).
   editor: lexicalEditor(),
   // Bilingual admin UI.

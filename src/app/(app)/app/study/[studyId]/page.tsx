@@ -4,6 +4,8 @@ import { notFound } from 'next/navigation'
 import { payloadClient } from '@/lib/payload-client'
 import { ServerT } from '@/lib/i18n/server'
 import { ModeChooser } from '@/components/ModeChooser'
+import { getCurrentUser } from '@/lib/auth/session'
+import { questionCountsBySubject } from '@/lib/questions/server'
 
 export default async function StudyPage({ params }: { params: Promise<{ studyId: string }> }) {
   const { studyId } = await params
@@ -26,6 +28,13 @@ export default async function StudyPage({ params }: { params: Promise<{ studyId:
   })
 
   const t = await ServerT()
+  const user = await getCurrentUser()
+  const questionCounts = user
+    ? await questionCountsBySubject(
+        user.id,
+        subjects.docs.map((d) => String((d as unknown as { id: string | number }).id)),
+      )
+    : new Map<string, { total: number; mastered: number }>()
 
   return (
     <section className="pt-8">
@@ -43,6 +52,7 @@ export default async function StudyPage({ params }: { params: Promise<{ studyId:
         {subjects.docs.map((doc) => {
           const s = doc as unknown as { id: string | number; title: string; mode?: string }
           const id = String(s.id)
+          const qc = questionCounts.get(id)
           return (
             <li key={id}>
               <Link
@@ -54,6 +64,14 @@ export default async function StudyPage({ params }: { params: Promise<{ studyId:
                   {s.mode === 'flat' ? '·' : '›'}
                 </span>
               </Link>
+              {qc && qc.total > 0 ? (
+                <Link
+                  href={`/app/subject/${id}#questions`}
+                  className="block px-4 pt-1 pb-1 text-xs text-[color:var(--color-text-dim)] hover:text-[color:var(--color-text)]"
+                >
+                  {t('qb.studyLink', { mastered: qc.mastered, total: qc.total })}
+                </Link>
+              ) : null}
             </li>
           )
         })}

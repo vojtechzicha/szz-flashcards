@@ -10,6 +10,7 @@ import {
   nextOrder,
   parseFace,
   PlacementResolver,
+  runSequential,
   scopeKey,
   scopeWhere,
   type Placement,
@@ -32,30 +33,6 @@ const fold = (s: string) =>
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-
-/** Runs writes one by one; on failure reports what was already saved. */
-async function runSequential<T, R>(items: T[], write: (item: T, index: number) => Promise<R>) {
-  const done: R[] = []
-  for (let i = 0; i < items.length; i++) {
-    try {
-      done.push(await write(items[i], i))
-    } catch (err: any) {
-      const message = err?.data?.errors?.map((e: any) => e.message).join('; ') || err?.message || String(err)
-      throw new ToolError(
-        JSON.stringify(
-          {
-            error: `Item ${i} failed: ${message}`,
-            saved_before_failure: done,
-            not_attempted: items.length - i - 1,
-          },
-          null,
-          2,
-        ),
-      )
-    }
-  }
-  return done
-}
 
 export const cardTools = [
   defineTool({

@@ -12,7 +12,7 @@ export const auditTools = [
     access: 'read',
     input: {
       limit: z.number().int().min(1).max(200).optional().describe('Default 20.'),
-      collection: z.enum(['studies', 'subjects', 'topics', 'cards']).optional(),
+      collection: z.enum(['studies', 'subjects', 'topics', 'cards', 'questions']).optional(),
       document_id: z.string().trim().min(1).max(64).optional(),
     },
     handler: async ({ limit, collection, document_id }) => {
