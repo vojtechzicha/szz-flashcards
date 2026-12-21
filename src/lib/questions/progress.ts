@@ -48,8 +48,15 @@ export type AnswerPayload = { eventId: string; questionId: string; correct: bool
 
 export const MAX_ANSWERS_PER_REQUEST = 200
 
-/** Validates the body of POST /api/questions/answers. */
-export function parseAnswerBatch(body: unknown): AnswerPayload[] | null {
+/** Tolerated clock skew of the client; later timestamps are clamped to the server time. */
+export const MAX_FUTURE_SKEW_MS = 60_000
+
+/**
+ * Validates the body of POST /api/questions/answers. A device whose clock runs
+ * ahead would store a future `lastAnsweredAt` and make every later answer look
+ * stale, so timestamps beyond `now` (plus a minute) are clamped to `now`.
+ */
+export function parseAnswerBatch(body: unknown, now: number = Date.now()): AnswerPayload[] | null {
   if (!body || typeof body !== 'object') return null
   const list = (body as { answers?: unknown }).answers
   if (!Array.isArray(list) || list.length === 0 || list.length > MAX_ANSWERS_PER_REQUEST) return null
@@ -64,7 +71,7 @@ export function parseAnswerBatch(body: unknown): AnswerPayload[] | null {
       eventId: typeof a.eventId === 'string' ? a.eventId.slice(0, 64) : '',
       questionId: a.questionId,
       correct: a.correct,
-      answeredAt: a.answeredAt,
+      answeredAt: Date.parse(a.answeredAt) > now + MAX_FUTURE_SKEW_MS ? new Date(now).toISOString() : a.answeredAt,
     })
   }
   return out

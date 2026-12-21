@@ -114,8 +114,18 @@ describe('applyAnswers', () => {
 describe('parseAnswerBatch', () => {
   const a = { eventId: 'e1', questionId: 'q1', correct: true, answeredAt: '2026-01-01T00:00:00.000Z' }
   it('accepts a valid batch', () => {
-    expect(parseAnswerBatch({ answers: [a] })).toEqual([a])
+    expect(parseAnswerBatch({ answers: [a] }, Date.parse('2026-06-01T00:00:00.000Z'))).toEqual([a])
   })
+  it('clamps timestamps from a clock running ahead', () => {
+    const now = Date.parse('2026-01-01T00:00:00.000Z')
+    const ahead = { ...a, answeredAt: '2026-01-01T01:00:00.000Z' }
+    const slight = { ...a, answeredAt: '2026-01-01T00:00:30.000Z' }
+    expect(parseAnswerBatch({ answers: [ahead, slight] }, now)?.map((x) => x.answeredAt)).toEqual([
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:30.000Z',
+    ])
+  })
+
   it('rejects malformed batches', () => {
     expect(parseAnswerBatch(null)).toBeNull()
     expect(parseAnswerBatch({ answers: [] })).toBeNull()

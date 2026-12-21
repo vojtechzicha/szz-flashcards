@@ -101,8 +101,8 @@ export const Questions: CollectionConfig = {
           label: { en: 'Section', cs: 'Sekce' },
           admin: {
             description: {
-              en: 'Free text used for filtering and stats, e.g. "Part 3: Interest rates".',
-              cs: 'Volný text pro filtrování a statistiky, např. „Téma 3: Úrokové sazby“.',
+              en: 'Free text used for filtering and stats, e.g. "Part 3: Basics".',
+              cs: 'Volný text pro filtrování a statistiky, např. „Téma 3: Základy“.',
             },
           },
         },

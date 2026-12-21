@@ -158,7 +158,7 @@ export const questionTools = [
   defineTool({
     name: 'create_questions',
     title: 'Create test questions',
-    description: `Create up to ${MAX_BATCH} test-bank questions in one call. Each has a stem, exactly 4 options { text, explanation } in A–D order and "correct" (0 = A … 3 = D); optional section (free text for filtering, e.g. "Part 3: Interest rates"), source (e.g. slide ids), note, topic_id. subject_id, topic_id and section can be set once at the top level as defaults. Without "order", questions are appended after the subject's last question. Every item is validated before anything is saved; use dry_run to preview.`,
+    description: `Create up to ${MAX_BATCH} test-bank questions in one call. Each has a stem, exactly 4 options { text, explanation } in A–D order and "correct" (0 = A … 3 = D); optional section (free text for filtering, e.g. "Part 3: Basics"), source (e.g. slide ids), note, topic_id. subject_id, topic_id and section can be set once at the top level as defaults. Without "order", questions are appended after the subject's last question. Every item is validated before anything is saved; use dry_run to preview.`,
     access: 'write',
     input: {
       subject_id: id.optional().describe('Default subject for items that don’t name one.'),

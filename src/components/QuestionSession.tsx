@@ -170,9 +170,17 @@ export function QuestionSession({
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       if (!quiz.answered) {
+        // e.code too: on a Czech keyboard the number row types +ěšč without Shift.
         const k = e.key.toLowerCase()
-        const index = '1234'.indexOf(k) >= 0 ? '1234'.indexOf(k) : 'abcd'.indexOf(k)
-        if (k.length === 1 && index >= 0) {
+        const byCode = /^(?:Digit|Numpad)([1-4])$/.exec(e.code)
+        const index = byCode
+          ? Number(byCode[1]) - 1
+          : k.length === 1
+            ? '1234'.indexOf(k) >= 0
+              ? '1234'.indexOf(k)
+              : 'abcd'.indexOf(k)
+            : -1
+        if (index >= 0) {
           e.preventDefault()
           answer(index)
         }

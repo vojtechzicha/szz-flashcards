@@ -86,7 +86,7 @@ Per-user progress (known / unknown counts, last seen) is persisted in the `progr
 
 ## Test bank (single-choice questions)
 
-Besides cards, a subject can hold a bank of single-choice questions (four options A–D, one correct, an explanation for every option), meant for practising Moodle-style tests. They live in the `questions` collection (admin: Content → Test questions, or via the Claude connector) and can carry a free-text `section` (e.g. "Part 3: Interest rates") used for filtering and stats.
+Besides cards, a subject can hold a bank of single-choice questions (four options A–D, one correct, an explanation for every option), meant for practising Moodle-style tests. They live in the `questions` collection (admin: Content → Test questions, or via the Claude connector) and can carry a free-text `section` (e.g. "Part 3: Basics") used for filtering and stats.
 
 On the subject page, the **Test questions** block shows the total, how many you have mastered (your last answer was correct) and a per-section breakdown. Pick sections (default all), then:
 

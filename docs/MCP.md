@@ -50,7 +50,7 @@ A test-bank question is plain text (not Card Markdown):
 {
   "subject_id": "…",
   "topic_id": "… (optional, must belong to the subject; allowed for topical subjects too)",
-  "section": "Part 3: Interest rates (optional, free text for filtering and stats)",
+  "section": "Part 3: Basics (optional, free text for filtering and stats)",
   "stem": "Which colour do you get by mixing blue and yellow?",
   "options": [
     { "text": "Green", "explanation": "Blue and yellow pigments mix to green." },
