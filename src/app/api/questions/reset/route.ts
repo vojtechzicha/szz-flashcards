@@ -3,12 +3,19 @@ import { NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/auth/session'
 import { inSections } from '@/lib/learning/questions'
 import { payloadClient } from '@/lib/payload-client'
+import { progressModel } from '@/lib/questions/progress-store'
 
 type Row = Record<string, any>
 
 /**
- * Deletes the signed-in user's test-bank progress for a subject, or only for
- * the given section keys (`NO_SECTION` for questions without a section).
+ * Resets the signed-in user's test-bank progress for a subject, or only for the
+ * given section keys (`NO_SECTION` for questions without a section). Every
+ * question in scope gets a zeroed row (also questions not answered yet) whose
+ * `resetGen` goes up by one, so answers made under the old generation that
+ * arrive later (a batch already in flight, a session opened before the reset)
+ * are ignored instead of bringing the old progress back. `rev` goes up too, so
+ * an answer write that loaded the row before the reset fails its
+ * compare-and-set and re-merges.
  */
 export async function POST(req: Request) {
   const user = await getCurrentUser()
@@ -37,13 +44,31 @@ export async function POST(req: Request) {
     (questions.docs as Row[]).map((d) => ({ id: String(d.id), section: d.section ?? null })),
     sections,
   ).map((q) => q.id)
-  if (ids.length === 0) return NextResponse.json({ ok: true, deleted: 0 })
+  if (ids.length === 0) return NextResponse.json({ ok: true, reset: 0, questionIds: [] })
 
-  const res = await payload.delete({
-    collection: 'questionProgress',
-    where: { and: [{ user: { equals: user.id } }, { question: { in: ids } }] },
-    depth: 0,
-    overrideAccess: true,
-  } as any)
-  return NextResponse.json({ ok: true, deleted: (res as { docs?: unknown[] }).docs?.length ?? 0, questionIds: ids })
+  const now = new Date()
+  const res = await progressModel(payload).bulkWrite(
+    ids.map((question) => ({
+      updateOne: {
+        filter: { user: String(user.id), question },
+        update: {
+          $set: {
+            attempts: 0,
+            correctCount: 0,
+            lastCorrect: false,
+            mastered: false,
+            lastAnsweredAt: null,
+            recentEventIds: [],
+            resetAt: now,
+            updatedAt: now,
+          },
+          $inc: { resetGen: 1, rev: 1 },
+          $setOnInsert: { createdAt: now },
+        },
+        upsert: true,
+      },
+    })),
+    { ordered: false },
+  )
+  return NextResponse.json({ ok: true, reset: res.modifiedCount + res.upsertedCount, questionIds: ids })
 }

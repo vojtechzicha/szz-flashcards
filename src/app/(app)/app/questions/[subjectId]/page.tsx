@@ -4,7 +4,7 @@ import { QuestionSession } from '@/components/QuestionSession'
 import { getCurrentUser } from '@/lib/auth/session'
 import type { QuizMode, QuizScope } from '@/lib/learning/questions'
 import { payloadClient } from '@/lib/payload-client'
-import { fullQuestions, masteredIds } from '@/lib/questions/server'
+import { fullQuestions, masteredIds, resetGenerations } from '@/lib/questions/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,7 +36,8 @@ export default async function QuestionsPage({
   }
 
   const questions = await fullQuestions(subjectId)
-  const mastered = await masteredIds(user.id, questions.map((q) => q.id))
+  const ids = questions.map((q) => q.id)
+  const [mastered, resetGens] = await Promise.all([masteredIds(user.id, ids), resetGenerations(user.id, ids)])
 
   const mode: QuizMode = sp.mode === 'shuffle' ? 'shuffle' : 'learn'
   const scope: QuizScope = sp.scope === 'overall' ? 'overall' : sp.scope === 'wrong' ? 'wrong' : 'fresh'
@@ -47,6 +48,7 @@ export default async function QuestionsPage({
       userId={String(user.id)}
       questions={questions}
       masteredIds={mastered}
+      resetGens={resetGens}
       initial={{ mode, scope, sections: asList(sp.s), startNew: sp.new === '1' }}
       backHref={`/app/subject/${subjectId}#questions`}
     />

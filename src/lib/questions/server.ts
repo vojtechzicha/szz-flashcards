@@ -31,6 +31,25 @@ export async function masteredIds(userId: string | number, questionIds: string[]
   return (res.docs as Row[]).map((d) => idOf(d.question))
 }
 
+/**
+ * Reset generation per question for the user (only questions that were reset,
+ * i.e. generation > 0). Answers are sent with the generation the session was
+ * loaded with, so the server can drop answers made before a later reset.
+ */
+export async function resetGenerations(userId: string | number, questionIds: string[]): Promise<Record<string, number>> {
+  if (questionIds.length === 0) return {}
+  const payload = await payloadClient()
+  const res = await payload.find({
+    collection: 'questionProgress',
+    where: { and: [{ user: { equals: userId } }, { resetGen: { greater_than: 0 } }, { question: { in: questionIds } }] },
+    select: { question: true, resetGen: true },
+    pagination: false,
+    depth: 0,
+    overrideAccess: true,
+  } as any)
+  return Object.fromEntries((res.docs as Row[]).map((d) => [idOf(d.question), Number(d.resetGen) || 0]))
+}
+
 /** Light view for the subject block: ids and sections only. */
 export async function questionRefs(subjectId: string): Promise<BankQuestionRef[]> {
   const payload = await payloadClient()

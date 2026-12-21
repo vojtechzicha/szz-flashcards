@@ -47,6 +47,7 @@ export function QuestionSession({
   userId,
   questions,
   masteredIds,
+  resetGens,
   initial,
   backHref,
 }: {
@@ -54,6 +55,8 @@ export function QuestionSession({
   userId: string
   questions: SessionQuestion[]
   masteredIds: string[]
+  /** Reset generation per question (missing = 0), sent with every answer. */
+  resetGens: Record<string, number>
   initial: Config & { startNew: boolean }
   backHref: string
 }) {
@@ -130,10 +133,11 @@ export function QuestionSession({
         subjectId: subject.id,
         correct,
         answeredAt: new Date().toISOString(),
+        gen: resetGens[current.id] ?? 0,
       })
       ;(document.activeElement as HTMLElement | null)?.blur?.()
     },
-    [quiz, current, subject.id, userId],
+    [quiz, current, subject.id, userId, resetGens],
   )
 
   const next = useCallback(() => {
