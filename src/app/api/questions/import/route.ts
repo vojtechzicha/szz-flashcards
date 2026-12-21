@@ -156,8 +156,12 @@ export async function POST(req: Request) {
 
   let deleted = 0
   let deletedProgress = 0
-  if (mode === 'replace' && existing.length) {
-    const ids = existing.map((d) => String(d.id))
+  const replacedIds = mode === 'replace' ? existing.map((d) => String(d.id)) : []
+  if (replacedIds.length) {
+    const ids = replacedIds
+    // Every questionProgress row of these questions goes: counters, rev and the
+    // resetGen bookkeeping of resets. New questions get new ids and start with no row
+    // (generation 0), so nothing from the old bank carries over.
     // Same effect as the collection's afterDelete hook: progress goes with the question.
     deletedProgress = (await progressModel.deleteMany({ question: { $in: ids } })).deletedCount ?? 0
     deleted = (await questionModel.deleteMany({ _id: { $in: ids } })).deletedCount ?? 0
@@ -207,6 +211,12 @@ export async function POST(req: Request) {
         { status: 500 },
       )
     }
+  }
+
+  if (replacedIds.length) {
+    // An answer that passed the answers route's "question exists" check just before the
+    // delete may have written its row afterwards: sweep once more so no orphan rows remain.
+    deletedProgress += (await progressModel.deleteMany({ question: { $in: replacedIds } })).deletedCount ?? 0
   }
 
   await getStore()
