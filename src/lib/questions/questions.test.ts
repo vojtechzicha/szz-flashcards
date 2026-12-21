@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { AnswerQueue, BACKOFF_MAX_MS, backoffDelay, BATCH_SIZE, queueKey, type PendingAnswer, type SendResult, type StorageLike } from './answer-queue'
 import { applyAnswers, parseAnswerBatch } from './progress'
 import { listSessions, loadSession, saveSession } from './session-store'
-import { normalizeQuestion, questionProblems } from './validation'
+import { mergeQuestionPatch, normalizeQuestion, prepareCreateItems, questionProblems } from './validation'
 import { createQuiz } from '@/lib/learning/questions'
 
 // Neutral dummy content only: this repository is public.
@@ -270,5 +270,59 @@ describe('session store', () => {
     const storage = new MemoryStorage()
     storage.setItem('qb:session:v1:u1:s1:learn:fresh', '{nope')
     expect(listSessions(storage, 'u1', 's1')).toEqual([])
+  })
+})
+
+describe('prepareCreateItems (MCP create_questions)', () => {
+  it('applies batch defaults and normalizes', () => {
+    const { problems, planned } = prepareCreateItems(
+      [
+        { ...valid, stem: '  First? ' },
+        { ...valid, section: 'Part 2', topic_id: 't9' },
+        { ...valid, subject_id: 's2' },
+      ],
+      { subject_id: 's1', topic_id: 't1', section: 'Part 1' },
+    )
+    expect(problems).toEqual([])
+    expect(planned.map((p) => [p.subjectId, p.topicId, p.section, p.stem.slice(0, 6)])).toEqual([
+      ['s1', 't1', 'Part 1', 'First?'],
+      ['s1', 't9', 'Part 2', 'Which '],
+      ['s2', null, 'Part 1', 'Which '],
+    ])
+  })
+
+  it('reports every broken item and plans none of them', () => {
+    const { problems, planned } = prepareCreateItems([
+      { ...valid, subject_id: 's1' },
+      { ...valid, subject_id: 's1', options: valid.options.slice(0, 2) },
+      { ...valid, correct: 7 },
+    ])
+    expect(planned.map((p) => p.index)).toEqual([0])
+    expect(problems).toEqual([
+      'questions[1].options: exactly 4 options required, got 2.',
+      'questions[2]: give subject_id (or topic_id).',
+      'questions[2].correct: must be the index of the correct option, 0–3 (0 = A).',
+    ])
+  })
+})
+
+describe('mergeQuestionPatch (MCP update_questions)', () => {
+  const before = { ...valid, section: 'Part 1', source: null, note: null, order: 3 }
+
+  it('validates the merged question and lists only real changes', () => {
+    const { changes, problems, merged } = mergeQuestionPatch(before, { correct: 2, section: ' Part 1 ', source: 'S-9' })
+    expect(problems).toEqual([])
+    expect(Object.keys(changes)).toEqual(['correct', 'source'])
+    expect(merged.correct).toBe(2)
+  })
+
+  it('rejects a patch that breaks the question', () => {
+    expect(mergeQuestionPatch(before, { options: valid.options.slice(0, 3) }).problems[0]).toMatch(/exactly 4/)
+    expect(mergeQuestionPatch(before, { correct: 4 }).problems).toHaveLength(1)
+  })
+
+  it('clears optional fields with null', () => {
+    const { changes } = mergeQuestionPatch(before, { section: null })
+    expect(changes).toEqual({ section: { from: 'Part 1', to: null } })
   })
 })

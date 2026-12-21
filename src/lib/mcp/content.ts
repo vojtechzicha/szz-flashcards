@@ -10,7 +10,7 @@ import { ToolError, type ToolContext } from '@/lib/mcp/tool-kit'
 
 type Row = Record<string, any>
 
-export type Collection = 'studies' | 'subjects' | 'topics' | 'cards' | 'progress'
+export type Collection = 'studies' | 'subjects' | 'topics' | 'cards' | 'progress' | 'questions' | 'questionProgress'
 
 const userDocs = new WeakMap<ToolContext, Promise<Row>>()
 
@@ -118,6 +118,67 @@ export function cardOut(doc: Row) {
     ...(lossy.length ? { not_representable: lossy } : {}),
     updated_at: doc.updatedAt ?? null,
   }
+}
+
+// ─── Test-bank questions ────────────────────────────────────────────────────
+
+export function questionOut(doc: Row) {
+  const options = (Array.isArray(doc.options) ? doc.options : []).map((o: Row) => ({
+    text: String(o?.text ?? ''),
+    explanation: String(o?.explanation ?? ''),
+  }))
+  const correct = typeof doc.correct === 'number' ? doc.correct : null
+  return {
+    id: String(doc.id),
+    subject_id: relId(doc.subject),
+    topic_id: relId(doc.topic),
+    section: (doc.section ?? null) as string | null,
+    order: (doc.order ?? 0) as number,
+    stem: String(doc.stem ?? ''),
+    options,
+    correct,
+    correct_letter: correct === null ? null : ('ABCD'[correct] ?? null),
+    source: (doc.source ?? null) as string | null,
+    note: (doc.note ?? null) as string | null,
+    updated_at: doc.updatedAt ?? null,
+  }
+}
+
+export function questionSummary(doc: Row) {
+  return {
+    id: String(doc.id),
+    subject_id: relId(doc.subject),
+    topic_id: relId(doc.topic),
+    section: (doc.section ?? null) as string | null,
+    order: (doc.order ?? 0) as number,
+    preview: (doc.preview ?? '') as string,
+  }
+}
+
+// ─── Batch writes ───────────────────────────────────────────────────────────
+
+/** Runs writes one by one; on failure reports what was already saved. */
+export async function runSequential<T, R>(items: T[], write: (item: T, index: number) => Promise<R>) {
+  const done: R[] = []
+  for (let i = 0; i < items.length; i++) {
+    try {
+      done.push(await write(items[i], i))
+    } catch (err: any) {
+      const message = err?.data?.errors?.map((e: any) => e.message).join('; ') || err?.message || String(err)
+      throw new ToolError(
+        JSON.stringify(
+          {
+            error: `Item ${i} failed: ${message}`,
+            saved_before_failure: done,
+            not_attempted: items.length - i - 1,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+  }
+  return done
 }
 
 export function cardPlainText(doc: Row): string {
