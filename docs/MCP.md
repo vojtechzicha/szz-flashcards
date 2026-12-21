@@ -61,6 +61,7 @@ A test-bank question is plain text (not Card Markdown):
   "correct": 0,
   "source": "S-12 (optional)",
   "note": "(optional)",
+  "external_id": "Q-0012 (optional, unique within the subject)",
   "order": 7
 }
 ```
@@ -79,6 +80,10 @@ A test-bank question is plain text (not Card Markdown):
   `section`, `source` or `note`. The merged question is validated as a whole (e.g. changing only `correct`). Moving to
   another `subject_id` clears the topic unless a topic under the new subject is given. `dry_run` shows the diff.
 - `delete_questions` deletes questions and everyone's progress on them (`dry_run` reports the counts).
+- `external_id` is a stable id from the source (the web JSON import stores each item's `id` there). `list_questions`
+  returns it, `create_questions` / `update_questions` accept it (`null` clears) and refuse an id that already exists
+  in the subject. Large banks are better uploaded through the admin page `/app/questions/import` than through tool
+  arguments.
 - Writes are admin-only and audited like cards (`list_recent_changes` with `collection: "questions"`).
 
 ## Card Markdown

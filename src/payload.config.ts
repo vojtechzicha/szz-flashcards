@@ -11,6 +11,7 @@ import { Cards } from '@/collections/Cards'
 import { Progress } from '@/collections/Progress'
 import { QuestionProgress } from '@/collections/QuestionProgress'
 import { Questions } from '@/collections/Questions'
+import { ensureQuestionIndexes } from '@/lib/questions/indexes'
 import { Studies } from '@/collections/Studies'
 import { Subjects } from '@/collections/Subjects'
 import { Topics } from '@/collections/Topics'
@@ -132,5 +133,6 @@ export default buildConfig({
   csrf: [process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'],
   onInit: async (payload) => {
     await reversePreferenceSync(payload as unknown as Parameters<typeof reversePreferenceSync>[0])
+    await ensureQuestionIndexes(payload)
   },
 })

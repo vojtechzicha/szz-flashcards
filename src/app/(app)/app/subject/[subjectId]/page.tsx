@@ -66,7 +66,15 @@ export default async function SubjectPage({ params }: { params: Promise<{ subjec
           userId={String(user.id)}
           questions={questions}
           masteredIds={mastered}
+          isAdmin={user.role === 'admin'}
         />
+      ) : user?.role === 'admin' ? (
+        <Link
+          href={`/app/questions/import?subject=${subj.id}`}
+          className="inline-block mt-4 text-sm text-[color:var(--color-text-dim)] hover:text-[color:var(--color-text)]"
+        >
+          {t('qb.importLink')}
+        </Link>
       ) : null}
       {topics && topics.totalDocs > 0 ? (
         <>

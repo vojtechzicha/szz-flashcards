@@ -90,6 +90,7 @@ export type CreateItem = {
   source?: string | null
   note?: string | null
   order?: number
+  external_id?: string | null
 }
 
 export type PlannedCreate = QuestionContent & {
@@ -97,7 +98,10 @@ export type PlannedCreate = QuestionContent & {
   subjectId: string | null
   topicId: string | null
   order?: number
+  externalId: string | null
 }
+
+export const MAX_EXTERNAL_ID_LENGTH = 200
 
 /**
  * Applies the batch defaults to each item and checks its content. Placement
@@ -109,6 +113,7 @@ export function prepareCreateItems(
 ): { problems: string[]; planned: PlannedCreate[] } {
   const problems: string[] = []
   const planned: PlannedCreate[] = []
+  const externalIds = new Map<string, number>()
   items.forEach((item, index) => {
     const label = `questions[${index}]`
     const ownSubject = item.subject_id !== undefined && item.subject_id !== defaults.subject_id
@@ -125,9 +130,16 @@ export function prepareCreateItems(
       note: item.note ?? null,
     }
     const issues = questionProblems(content, label)
+    const externalId = item.external_id?.trim() || null
+    if (externalId) {
+      if (externalId.length > MAX_EXTERNAL_ID_LENGTH) issues.push(`${label}.external_id: longer than ${MAX_EXTERNAL_ID_LENGTH} characters.`)
+      const key = `${subjectId ?? topicId}:${externalId}`
+      if (externalIds.has(key)) issues.push(`${label}.external_id: "${externalId}" repeats questions[${externalIds.get(key)}].`)
+      else externalIds.set(key, index)
+    }
     problems.push(...issues)
     if (issues.length === 0) {
-      planned.push({ ...normalizeQuestion(content), index, subjectId, topicId, order: item.order })
+      planned.push({ ...normalizeQuestion(content), index, subjectId, topicId, order: item.order, externalId })
     }
   })
   return { problems, planned }
@@ -163,4 +175,80 @@ export function mergeQuestionPatch(
     if (JSON.stringify(from) !== JSON.stringify(to)) changes[key] = { from, to }
   }
   return { merged: normalized, changes, problems }
+}
+
+export type ExternalIdState = { questionId: string; subjectId: string; externalId: string | null }
+
+/**
+ * external_id collisions after a batch of updates. `finals` is the end state of
+ * every question in the batch (with `label` and whether its subject or
+ * external_id changes); `stored` holds persisted questions that may collide.
+ * Stored rows of questions in the batch are replaced by their end state, so a
+ * question moving its id away frees it. Two questions ending with the same
+ * (subject, external_id) is a conflict, reported for the batch items that
+ * caused it.
+ */
+export function externalIdConflicts(
+  finals: ReadonlyArray<ExternalIdState & { label: string; changed: boolean }>,
+  stored: ReadonlyArray<ExternalIdState>,
+): string[] {
+  const inBatch = new Set(finals.map((f) => f.questionId))
+  const end: Array<ExternalIdState & { label?: string; changed?: boolean }> = [
+    ...finals,
+    ...stored.filter((s) => !inBatch.has(s.questionId)),
+  ]
+  const groups = new Map<string, typeof end>()
+  for (const q of end) {
+    if (!q.externalId) continue
+    const key = `${q.subjectId}\u0000${q.externalId}`
+    groups.set(key, [...(groups.get(key) ?? []), q])
+  }
+  const problems: string[] = []
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    for (const q of group) {
+      if (!q.label || !q.changed) continue
+      const others = group.filter((o) => o.questionId !== q.questionId).map((o) => o.questionId)
+      problems.push(`${q.label}.external_id: "${q.externalId}" would also be used by question ${others.join(', ')} in subject ${q.subjectId}.`)
+    }
+  }
+  return problems
+}
+
+/**
+ * Orders updates so that an external_id is released (cleared, renamed or moved
+ * to another subject) before another question takes it: writes run one by one
+ * and the unique (subject, externalId) index refuses a transfer in the wrong
+ * order. `takes` / `releases` are "subject\0id" keys (null when the update
+ * doesn't take / release one). A cycle (e.g. two questions swapping ids) can't
+ * be executed one write at a time and is returned instead.
+ */
+export function orderExternalIdTransfers<T extends { takes: string | null; releases: string | null }>(
+  items: readonly T[],
+): { ordered: T[] } | { cycle: T[] } {
+  const releaser = new Map<string, number>()
+  items.forEach((item, i) => {
+    if (item.releases) releaser.set(item.releases, i)
+  })
+  const after = new Map<number, number>() // item index → index of the item it must follow
+  items.forEach((item, i) => {
+    const r = item.takes ? releaser.get(item.takes) : undefined
+    if (r !== undefined && r !== i) after.set(i, r)
+  })
+  const done = new Set<number>()
+  const ordered: T[] = []
+  let progress = true
+  while (ordered.length < items.length && progress) {
+    progress = false
+    items.forEach((item, i) => {
+      if (done.has(i)) return
+      const dep = after.get(i)
+      if (dep !== undefined && !done.has(dep)) return
+      done.add(i)
+      ordered.push(item)
+      progress = true
+    })
+  }
+  if (ordered.length < items.length) return { cycle: items.filter((_, i) => !done.has(i)) }
+  return { ordered }
 }

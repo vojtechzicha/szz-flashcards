@@ -14,7 +14,15 @@ import {
   runSequential,
 } from '@/lib/mcp/content'
 import { audit, defineTool, ToolError } from '@/lib/mcp/tool-kit'
-import { mergeQuestionPatch, prepareCreateItems, QUESTION_LIMITS } from '@/lib/questions/validation'
+import {
+  externalIdConflicts,
+  MAX_EXTERNAL_ID_LENGTH,
+  orderExternalIdTransfers,
+  mergeQuestionPatch,
+  prepareCreateItems,
+  QUESTION_LIMITS,
+  type ExternalIdState,
+} from '@/lib/questions/validation'
 
 // Test bank: single-choice questions with four options (A–D), each with its
 // own explanation. A question belongs to a subject; a topic is optional (also
@@ -175,6 +183,12 @@ export const questionTools = [
             correct,
             source: optionalText(QUESTION_LIMITS.source, 'Where the question comes from.'),
             note: optionalText(QUESTION_LIMITS.note, 'Internal note.'),
+            external_id: z
+              .string()
+              .max(MAX_EXTERNAL_ID_LENGTH + 100)
+              .nullable()
+              .optional()
+              .describe('Stable id from your source (e.g. the import file id); unique within the subject. The web JSON import skips items whose id already exists.'),
             order: z.number().optional(),
           }),
         )
@@ -192,6 +206,31 @@ export const questionTools = [
           placed.push({ ...p, ...(await resolvePlacement(resolver, p.subjectId, p.topicId)) })
         } catch (err) {
           problems.push(`questions[${p.index}]: ${(err as Error).message}`)
+        }
+      }
+      // external_id must be unique within the subject (the JSON import relies on it):
+      // among the batch, by resolved subject (topics imply their subject), and against stored questions.
+      const withExternal = placed.filter((p) => p.externalId)
+      const firstInBatch = new Map<string, number>()
+      for (const p of withExternal) {
+        const key = `${p.subject.id}\u0000${p.externalId}`
+        const first = firstInBatch.get(key)
+        if (first !== undefined) {
+          problems.push(`questions[${p.index}].external_id: "${p.externalId}" repeats questions[${first}] in subject ${p.subject.id}.`)
+        } else firstInBatch.set(key, p.index)
+      }
+      if (withExternal.length) {
+        const taken = await findAll(payload, { ...opts, select: { subject: true, externalId: true } }, 'questions', {
+          and: [
+            { subject: { in: [...new Set(withExternal.map((p) => p.subject.id))] } },
+            { externalId: { in: withExternal.map((p) => p.externalId) } },
+          ],
+        })
+        const used = new Set(taken.map((q) => `${relId(q.subject)}:${q.externalId}`))
+        for (const p of withExternal) {
+          if (used.has(`${p.subject.id}:${p.externalId}`)) {
+            problems.push(`questions[${p.index}].external_id: "${p.externalId}" already exists in subject ${p.subject.id}.`)
+          }
         }
       }
       if (problems.length) throw new ToolError(`Nothing was saved. Fix these and retry:\n- ${problems.join('\n- ')}`)
@@ -233,6 +272,7 @@ export const questionTools = [
             correct: p.correct,
             source: p.source ?? null,
             note: p.note ?? null,
+            externalId: p.externalId,
           },
           ...opts,
         } as any)
@@ -262,6 +302,7 @@ export const questionTools = [
             correct: correct.optional(),
             source: optionalText(QUESTION_LIMITS.source, 'Source.'),
             note: optionalText(QUESTION_LIMITS.note, 'Note.'),
+            external_id: z.string().max(MAX_EXTERNAL_ID_LENGTH + 100).nullable().optional().describe('Stable source id; null clears it.'),
             order: z.number().optional(),
           }),
         )
@@ -277,7 +318,15 @@ export const questionTools = [
       const byId = new Map(existing.map((q) => [String(q.id), q]))
       const resolver = new PlacementResolver(payload, opts)
       const problems: string[] = []
-      const planned: Array<{ id: string; before: ReturnType<typeof questionOut>; data: Row; changes: Record<string, unknown> }> = []
+      const planned: Array<{
+        id: string
+        before: ReturnType<typeof questionOut>
+        data: Row
+        changes: Record<string, unknown>
+        takes: string | null
+        releases: string | null
+      }> = []
+      const finals: Array<ExternalIdState & { label: string; changed: boolean }> = []
 
       for (const [i, u] of updates.entries()) {
         const doc = byId.get(u.question_id)
@@ -304,6 +353,18 @@ export const questionTools = [
         const allChanges: Record<string, unknown> = { ...changes }
         for (const key of Object.keys(changes)) data[key] = (merged as Row)[key] ?? null
 
+        let finalExternalId = before.external_id
+        if (u.external_id !== undefined) {
+          const value = u.external_id?.trim() || null
+          if (value && value.length > MAX_EXTERNAL_ID_LENGTH) {
+            problems.push(`updates[${i}].external_id: longer than ${MAX_EXTERNAL_ID_LENGTH} characters.`)
+          } else if (value !== before.external_id) {
+            finalExternalId = value
+            data.externalId = value
+            allChanges.external_id = { from: before.external_id, to: value }
+          }
+        }
+
         if (u.subject_id !== undefined || u.topic_id !== undefined) {
           try {
             const subjectChanged = u.subject_id !== undefined && u.subject_id !== before.subject_id
@@ -324,14 +385,58 @@ export const questionTools = [
             problems.push(`updates[${i}]: ${(err as Error).message}`)
           }
         }
-        if (Object.keys(allChanges).length) planned.push({ id: u.question_id, before, data, changes: allChanges })
+        const finalSubject = (data.subject as string | undefined) ?? before.subject_id!
+        const idChanged = finalExternalId !== before.external_id || finalSubject !== before.subject_id
+        finals.push({
+          questionId: u.question_id,
+          subjectId: finalSubject,
+          externalId: finalExternalId,
+          label: `updates[${i}]`,
+          changed: idChanged,
+        })
+        if (Object.keys(allChanges).length) {
+          planned.push({
+            id: u.question_id,
+            before,
+            data,
+            changes: allChanges,
+            takes: idChanged && finalExternalId ? `${finalSubject}\u0000${finalExternalId}` : null,
+            releases: idChanged && before.external_id ? `${before.subject_id}\u0000${before.external_id}` : null,
+          })
+        }
+      }
+
+      // external_id stays unique per subject: check the end state of the whole batch
+      // (ids set or moved between subjects) against itself and the stored questions.
+      const touched = finals.filter((f) => f.changed && f.externalId)
+      if (touched.length) {
+        const stored = await findAll(payload, { ...opts, select: { subject: true, externalId: true } }, 'questions', {
+          and: [
+            { subject: { in: [...new Set(touched.map((f) => f.subjectId))] } },
+            { externalId: { in: [...new Set(touched.map((f) => f.externalId!))] } },
+          ],
+        })
+        problems.push(
+          ...externalIdConflicts(
+            finals,
+            stored.map((q) => ({ questionId: String(q.id), subjectId: relId(q.subject)!, externalId: q.externalId ?? null })),
+          ),
+        )
+      }
+      // Writes run one by one under the unique (subject, externalId) index: release ids before reassigning them.
+      const order = orderExternalIdTransfers(planned)
+      if ('cycle' in order) {
+        problems.push(
+          `external_id: questions ${order.cycle.map((p) => p.id).join(', ')} exchange ids in a cycle, which can't be saved one write at a time. Clear one of the ids in a first call, then assign them.`,
+        )
       }
       if (problems.length) throw new ToolError(`Nothing was saved. Fix these and retry:\n- ${problems.join('\n- ')}`)
+      const writes = 'ordered' in order ? order.ordered : planned
 
       const unchanged = updates.length - planned.length
-      if (dry_run) return { dry_run: true, would_update: planned.map((p) => ({ question_id: p.id, changes: p.changes })), unchanged }
+      if (dry_run) return { dry_run: true, would_update: writes.map((p) => ({ question_id: p.id, changes: p.changes })), unchanged }
 
-      const updated = await runSequential(planned, async (p) => {
+      const updated = await runSequential(writes, async (p) => {
         const doc = await payload.update({ collection: 'questions', id: p.id, data: p.data, ...opts } as any)
         const after = questionOut(doc)
         await audit(ctx, { tool: 'update_questions', action: 'update', collection: 'questions', documentId: p.id, before: p.before, after })

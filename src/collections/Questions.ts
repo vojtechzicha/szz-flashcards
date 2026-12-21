@@ -1,6 +1,7 @@
 import { APIError, type CollectionAfterDeleteHook, type CollectionBeforeValidateHook, type CollectionConfig } from 'payload'
 
 import { isAdmin, isSignedIn } from '@/access'
+import { previewOf } from '@/lib/questions/import'
 import { OPTION_COUNT } from '@/lib/questions/validation'
 
 const idOf = (value: unknown): string | null => {
@@ -59,6 +60,8 @@ export const Questions: CollectionConfig = {
     pagination: { defaultLimit: 50 },
   },
   defaultSort: 'order',
+  // (subject, externalId) is unique for imported questions: a partial index Payload can't
+  // declare, created on init by ensureQuestionIndexes (src/lib/questions/indexes.ts).
   access: {
     read: isSignedIn,
     create: isAdmin,
@@ -163,6 +166,19 @@ export const Questions: CollectionConfig = {
       },
     },
     {
+      name: 'externalId',
+      type: 'text',
+      index: true,
+      label: { en: 'Import id', cs: 'ID z importu' },
+      admin: {
+        position: 'sidebar',
+        description: {
+          en: 'Id from the imported file; re-imports skip questions whose id already exists in the subject.',
+          cs: 'ID z importovaného souboru; opakovaný import přeskočí otázky, jejichž ID už v předmětu je.',
+        },
+      },
+    },
+    {
       name: 'order',
       type: 'number',
       defaultValue: 0,
@@ -186,8 +202,7 @@ export const Questions: CollectionConfig = {
           ({ data, value }) => {
             const stem = data?.stem
             if (typeof stem !== 'string') return value
-            const flat = stem.replace(/\s+/g, ' ').trim()
-            return flat.length > 100 ? `${flat.slice(0, 99)}…` : flat
+            return previewOf(stem)
           },
         ],
       },

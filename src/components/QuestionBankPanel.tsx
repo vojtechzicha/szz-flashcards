@@ -40,11 +40,13 @@ export function QuestionBankPanel({
   userId,
   questions,
   masteredIds,
+  isAdmin,
 }: {
   subjectId: string
   userId: string
   questions: Ref[]
   masteredIds: string[]
+  isAdmin?: boolean
 }) {
   const { t } = useI18n()
   const router = useRouter()
@@ -267,6 +269,14 @@ export function QuestionBankPanel({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
         {message ? <span className="text-sm text-[color:var(--color-text-dim)]">{message}</span> : <span />}
+        {isAdmin ? (
+          <Link
+            href={`/app/questions/import?subject=${subjectId}`}
+            className="text-sm px-3 py-2 rounded-lg text-[color:var(--color-text-dim)] hover:bg-[color:var(--color-bg-hover)] hover:text-[color:var(--color-text)]"
+          >
+            {t('qb.importLink')}
+          </Link>
+        ) : null}
         <button
           type="button"
           onClick={() => setConfirmReset(true)}

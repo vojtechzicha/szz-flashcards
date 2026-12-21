@@ -96,6 +96,8 @@ On the subject page, the **Test questions** block shows the total, how many you 
 
 Options are reshuffled every time a question is shown. Answer by tapping or with keys 1–4 / A–D; Enter, Space or → goes on. After answering, the explanation of your choice and of the correct option appear, and "Show explanations for all options" shows the rest.
 
+Admins can bulk-import a whole bank from a JSON file at `/app/questions/import` (link "Import questions from JSON" in the block): pick the study and subject, choose the file, *Check* (validates everything, shows counts per section and the first errors, saves nothing), then *Import*. *Append* skips questions whose `id` already exists in the subject, so retrying after a dropped connection is safe; *Replace* deletes all of the subject's questions and progress first and asks you to type the subject name. The file is a JSON array of `{ "id", "section", "q", "options": [4], "why": [4], "correct": 0-3, "src": [...], "topic_id"? }`.
+
 Built for flaky connections (trains): the whole question set loads with the page, the running session is kept in `localStorage` (a reload resumes it; the block offers "Continue unfinished session"), and answers are queued locally and synced with retries when the connection is back. Answers count towards overall progress in every mode.
 
 ## Project structure
