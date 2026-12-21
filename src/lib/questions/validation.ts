@@ -90,6 +90,7 @@ export type CreateItem = {
   source?: string | null
   note?: string | null
   order?: number
+  external_id?: string | null
 }
 
 export type PlannedCreate = QuestionContent & {
@@ -97,7 +98,10 @@ export type PlannedCreate = QuestionContent & {
   subjectId: string | null
   topicId: string | null
   order?: number
+  externalId: string | null
 }
+
+export const MAX_EXTERNAL_ID_LENGTH = 200
 
 /**
  * Applies the batch defaults to each item and checks its content. Placement
@@ -109,6 +113,7 @@ export function prepareCreateItems(
 ): { problems: string[]; planned: PlannedCreate[] } {
   const problems: string[] = []
   const planned: PlannedCreate[] = []
+  const externalIds = new Map<string, number>()
   items.forEach((item, index) => {
     const label = `questions[${index}]`
     const ownSubject = item.subject_id !== undefined && item.subject_id !== defaults.subject_id
@@ -125,9 +130,16 @@ export function prepareCreateItems(
       note: item.note ?? null,
     }
     const issues = questionProblems(content, label)
+    const externalId = item.external_id?.trim() || null
+    if (externalId) {
+      if (externalId.length > MAX_EXTERNAL_ID_LENGTH) issues.push(`${label}.external_id: longer than ${MAX_EXTERNAL_ID_LENGTH} characters.`)
+      const key = `${subjectId ?? topicId}:${externalId}`
+      if (externalIds.has(key)) issues.push(`${label}.external_id: "${externalId}" repeats questions[${externalIds.get(key)}].`)
+      else externalIds.set(key, index)
+    }
     problems.push(...issues)
     if (issues.length === 0) {
-      planned.push({ ...normalizeQuestion(content), index, subjectId, topicId, order: item.order })
+      planned.push({ ...normalizeQuestion(content), index, subjectId, topicId, order: item.order, externalId })
     }
   })
   return { problems, planned }

@@ -140,6 +140,7 @@ export function questionOut(doc: Row) {
     correct_letter: correct === null ? null : ('ABCD'[correct] ?? null),
     source: (doc.source ?? null) as string | null,
     note: (doc.note ?? null) as string | null,
+    external_id: (doc.externalId ?? null) as string | null,
     updated_at: doc.updatedAt ?? null,
   }
 }
@@ -151,6 +152,7 @@ export function questionSummary(doc: Row) {
     topic_id: relId(doc.topic),
     section: (doc.section ?? null) as string | null,
     order: (doc.order ?? 0) as number,
+    external_id: (doc.externalId ?? null) as string | null,
     preview: (doc.preview ?? '') as string,
   }
 }

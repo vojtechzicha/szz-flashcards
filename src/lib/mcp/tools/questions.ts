@@ -14,7 +14,7 @@ import {
   runSequential,
 } from '@/lib/mcp/content'
 import { audit, defineTool, ToolError } from '@/lib/mcp/tool-kit'
-import { mergeQuestionPatch, prepareCreateItems, QUESTION_LIMITS } from '@/lib/questions/validation'
+import { MAX_EXTERNAL_ID_LENGTH, mergeQuestionPatch, prepareCreateItems, QUESTION_LIMITS } from '@/lib/questions/validation'
 
 // Test bank: single-choice questions with four options (A–D), each with its
 // own explanation. A question belongs to a subject; a topic is optional (also
@@ -175,6 +175,12 @@ export const questionTools = [
             correct,
             source: optionalText(QUESTION_LIMITS.source, 'Where the question comes from.'),
             note: optionalText(QUESTION_LIMITS.note, 'Internal note.'),
+            external_id: z
+              .string()
+              .max(MAX_EXTERNAL_ID_LENGTH + 100)
+              .nullable()
+              .optional()
+              .describe('Stable id from your source (e.g. the import file id); unique within the subject. The web JSON import skips items whose id already exists.'),
             order: z.number().optional(),
           }),
         )
@@ -192,6 +198,22 @@ export const questionTools = [
           placed.push({ ...p, ...(await resolvePlacement(resolver, p.subjectId, p.topicId)) })
         } catch (err) {
           problems.push(`questions[${p.index}]: ${(err as Error).message}`)
+        }
+      }
+      // external_id must be unique within the subject (the JSON import relies on it).
+      const withExternal = placed.filter((p) => p.externalId)
+      if (withExternal.length) {
+        const taken = await findAll(payload, { ...opts, select: { subject: true, externalId: true } }, 'questions', {
+          and: [
+            { subject: { in: [...new Set(withExternal.map((p) => p.subject.id))] } },
+            { externalId: { in: withExternal.map((p) => p.externalId) } },
+          ],
+        })
+        const used = new Set(taken.map((q) => `${relId(q.subject)}:${q.externalId}`))
+        for (const p of withExternal) {
+          if (used.has(`${p.subject.id}:${p.externalId}`)) {
+            problems.push(`questions[${p.index}].external_id: "${p.externalId}" already exists in subject ${p.subject.id}.`)
+          }
         }
       }
       if (problems.length) throw new ToolError(`Nothing was saved. Fix these and retry:\n- ${problems.join('\n- ')}`)
@@ -233,6 +255,7 @@ export const questionTools = [
             correct: p.correct,
             source: p.source ?? null,
             note: p.note ?? null,
+            externalId: p.externalId,
           },
           ...opts,
         } as any)
@@ -262,6 +285,7 @@ export const questionTools = [
             correct: correct.optional(),
             source: optionalText(QUESTION_LIMITS.source, 'Source.'),
             note: optionalText(QUESTION_LIMITS.note, 'Note.'),
+            external_id: z.string().max(MAX_EXTERNAL_ID_LENGTH + 100).nullable().optional().describe('Stable source id; null clears it.'),
             order: z.number().optional(),
           }),
         )
@@ -303,6 +327,23 @@ export const questionTools = [
         const data: Row = {}
         const allChanges: Record<string, unknown> = { ...changes }
         for (const key of Object.keys(changes)) data[key] = (merged as Row)[key] ?? null
+
+        if (u.external_id !== undefined) {
+          const value = u.external_id?.trim() || null
+          if (value && value.length > MAX_EXTERNAL_ID_LENGTH) {
+            problems.push(`updates[${i}].external_id: longer than ${MAX_EXTERNAL_ID_LENGTH} characters.`)
+          } else if (value !== before.external_id) {
+            const subjectForId = u.subject_id ?? before.subject_id
+            if (value) {
+              const clash = await findAll(payload, { ...opts, select: { id: true } }, 'questions', {
+                and: [{ subject: { equals: subjectForId } }, { externalId: { equals: value } }, { id: { not_equals: u.question_id } }],
+              })
+              if (clash.length) problems.push(`updates[${i}].external_id: "${value}" already exists in subject ${subjectForId}.`)
+            }
+            data.externalId = value
+            allChanges.external_id = { from: before.external_id, to: value }
+          }
+        }
 
         if (u.subject_id !== undefined || u.topic_id !== undefined) {
           try {
