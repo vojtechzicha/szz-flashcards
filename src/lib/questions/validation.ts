@@ -176,3 +176,41 @@ export function mergeQuestionPatch(
   }
   return { merged: normalized, changes, problems }
 }
+
+export type ExternalIdState = { questionId: string; subjectId: string; externalId: string | null }
+
+/**
+ * external_id collisions after a batch of updates. `finals` is the end state of
+ * every question in the batch (with `label` and whether its subject or
+ * external_id changes); `stored` holds persisted questions that may collide.
+ * Stored rows of questions in the batch are replaced by their end state, so a
+ * question moving its id away frees it. Two questions ending with the same
+ * (subject, external_id) is a conflict, reported for the batch items that
+ * caused it.
+ */
+export function externalIdConflicts(
+  finals: ReadonlyArray<ExternalIdState & { label: string; changed: boolean }>,
+  stored: ReadonlyArray<ExternalIdState>,
+): string[] {
+  const inBatch = new Set(finals.map((f) => f.questionId))
+  const end: Array<ExternalIdState & { label?: string; changed?: boolean }> = [
+    ...finals,
+    ...stored.filter((s) => !inBatch.has(s.questionId)),
+  ]
+  const groups = new Map<string, typeof end>()
+  for (const q of end) {
+    if (!q.externalId) continue
+    const key = `${q.subjectId}\u0000${q.externalId}`
+    groups.set(key, [...(groups.get(key) ?? []), q])
+  }
+  const problems: string[] = []
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    for (const q of group) {
+      if (!q.label || !q.changed) continue
+      const others = group.filter((o) => o.questionId !== q.questionId).map((o) => o.questionId)
+      problems.push(`${q.label}.external_id: "${q.externalId}" would also be used by question ${others.join(', ')} in subject ${q.subjectId}.`)
+    }
+  }
+  return problems
+}

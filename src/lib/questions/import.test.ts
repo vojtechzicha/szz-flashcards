@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { importSectionCounts, mapImportItems, parseImportJson, planImport, previewOf } from './import'
-import { prepareCreateItems } from './validation'
+import { duplicateInsertResult } from './indexes'
+import { externalIdConflicts, prepareCreateItems } from './validation'
 
 // Neutral dummy content only: this repository is public.
 const item = (n: number, over: Record<string, unknown> = {}) => ({
@@ -143,5 +144,50 @@ describe('prepareCreateItems external_id (MCP)', () => {
     )
     expect(planned.map((p) => p.externalId)).toEqual(['Q-1', null])
     expect(problems).toEqual(['questions[1].external_id: "Q-1" repeats questions[0].'])
+  })
+})
+
+describe('externalIdConflicts (MCP update_questions)', () => {
+  const f = (questionId: string, subjectId: string, externalId: string | null, changed = true) => ({
+    questionId,
+    subjectId,
+    externalId,
+    changed,
+    label: `updates[${questionId}]`,
+  })
+  it('catches two updates setting the same new id', () => {
+    expect(externalIdConflicts([f('a', 's1', 'X'), f('b', 's1', 'X')], [])).toHaveLength(2)
+  })
+  it('catches a move into a subject that already uses the id', () => {
+    const problems = externalIdConflicts([f('a', 's2', 'X')], [{ questionId: 'c', subjectId: 's2', externalId: 'X' }])
+    expect(problems).toEqual(['updates[a].external_id: "X" would also be used by question c in subject s2.'])
+  })
+  it('allows the same id in different subjects and ids freed in the same batch', () => {
+    expect(externalIdConflicts([f('a', 's1', 'X'), f('b', 's2', 'X')], [])).toEqual([])
+    // c currently holds X but is renamed to Y in the same batch.
+    expect(
+      externalIdConflicts([f('a', 's1', 'X'), f('c', 's1', 'Y')], [{ questionId: 'c', subjectId: 's1', externalId: 'X' }]),
+    ).toEqual([])
+  })
+  it('ignores cleared ids and reports only the items that changed', () => {
+    expect(externalIdConflicts([f('a', 's1', null)], [{ questionId: 'c', subjectId: 's1', externalId: 'X' }])).toEqual([])
+    const problems = externalIdConflicts([f('a', 's1', 'X'), f('b', 's1', 'X', false)], [])
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toMatch(/^updates\[a\]/)
+  })
+})
+
+describe('duplicateInsertResult (overlapping append imports)', () => {
+  it('counts duplicates refused by the unique index as skipped', () => {
+    const err = Object.assign(new Error('E11000'), {
+      writeErrors: [{ index: 1, err: { code: 11000, index: 1 } }, { index: 3, code: 11000 }],
+      insertedDocs: [{}, {}],
+    })
+    expect(duplicateInsertResult(err, 4)).toEqual({ inserted: 2, duplicates: [1, 3] })
+  })
+  it('rethrows other errors', () => {
+    const other = Object.assign(new Error('boom'), { writeErrors: [{ index: 0, code: 121 }] })
+    expect(() => duplicateInsertResult(other, 1)).toThrow('boom')
+    expect(() => duplicateInsertResult(new Error('network'), 1)).toThrow('network')
   })
 })

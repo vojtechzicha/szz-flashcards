@@ -14,7 +14,14 @@ import {
   runSequential,
 } from '@/lib/mcp/content'
 import { audit, defineTool, ToolError } from '@/lib/mcp/tool-kit'
-import { MAX_EXTERNAL_ID_LENGTH, mergeQuestionPatch, prepareCreateItems, QUESTION_LIMITS } from '@/lib/questions/validation'
+import {
+  externalIdConflicts,
+  MAX_EXTERNAL_ID_LENGTH,
+  mergeQuestionPatch,
+  prepareCreateItems,
+  QUESTION_LIMITS,
+  type ExternalIdState,
+} from '@/lib/questions/validation'
 
 // Test bank: single-choice questions with four options (A–D), each with its
 // own explanation. A question belongs to a subject; a topic is optional (also
@@ -302,6 +309,7 @@ export const questionTools = [
       const resolver = new PlacementResolver(payload, opts)
       const problems: string[] = []
       const planned: Array<{ id: string; before: ReturnType<typeof questionOut>; data: Row; changes: Record<string, unknown> }> = []
+      const finals: Array<ExternalIdState & { label: string; changed: boolean }> = []
 
       for (const [i, u] of updates.entries()) {
         const doc = byId.get(u.question_id)
@@ -328,18 +336,13 @@ export const questionTools = [
         const allChanges: Record<string, unknown> = { ...changes }
         for (const key of Object.keys(changes)) data[key] = (merged as Row)[key] ?? null
 
+        let finalExternalId = before.external_id
         if (u.external_id !== undefined) {
           const value = u.external_id?.trim() || null
           if (value && value.length > MAX_EXTERNAL_ID_LENGTH) {
             problems.push(`updates[${i}].external_id: longer than ${MAX_EXTERNAL_ID_LENGTH} characters.`)
           } else if (value !== before.external_id) {
-            const subjectForId = u.subject_id ?? before.subject_id
-            if (value) {
-              const clash = await findAll(payload, { ...opts, select: { id: true } }, 'questions', {
-                and: [{ subject: { equals: subjectForId } }, { externalId: { equals: value } }, { id: { not_equals: u.question_id } }],
-              })
-              if (clash.length) problems.push(`updates[${i}].external_id: "${value}" already exists in subject ${subjectForId}.`)
-            }
+            finalExternalId = value
             data.externalId = value
             allChanges.external_id = { from: before.external_id, to: value }
           }
@@ -365,7 +368,33 @@ export const questionTools = [
             problems.push(`updates[${i}]: ${(err as Error).message}`)
           }
         }
+        const finalSubject = (data.subject as string | undefined) ?? before.subject_id!
+        finals.push({
+          questionId: u.question_id,
+          subjectId: finalSubject,
+          externalId: finalExternalId,
+          label: `updates[${i}]`,
+          changed: finalExternalId !== before.external_id || finalSubject !== before.subject_id,
+        })
         if (Object.keys(allChanges).length) planned.push({ id: u.question_id, before, data, changes: allChanges })
+      }
+
+      // external_id stays unique per subject: check the end state of the whole batch
+      // (ids set or moved between subjects) against itself and the stored questions.
+      const touched = finals.filter((f) => f.changed && f.externalId)
+      if (touched.length) {
+        const stored = await findAll(payload, { ...opts, select: { subject: true, externalId: true } }, 'questions', {
+          and: [
+            { subject: { in: [...new Set(touched.map((f) => f.subjectId))] } },
+            { externalId: { in: [...new Set(touched.map((f) => f.externalId!))] } },
+          ],
+        })
+        problems.push(
+          ...externalIdConflicts(
+            finals,
+            stored.map((q) => ({ questionId: String(q.id), subjectId: relId(q.subject)!, externalId: q.externalId ?? null })),
+          ),
+        )
       }
       if (problems.length) throw new ToolError(`Nothing was saved. Fix these and retry:\n- ${problems.join('\n- ')}`)
 

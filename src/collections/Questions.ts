@@ -60,7 +60,8 @@ export const Questions: CollectionConfig = {
     pagination: { defaultLimit: 50 },
   },
   defaultSort: 'order',
-  indexes: [{ fields: ['subject', 'externalId'] }],
+  // (subject, externalId) is unique for imported questions: a partial index Payload can't
+  // declare, created on init by ensureQuestionIndexes (src/lib/questions/indexes.ts).
   access: {
     read: isSignedIn,
     create: isAdmin,

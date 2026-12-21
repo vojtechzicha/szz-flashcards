@@ -6,6 +6,7 @@ import { NextResponse } from 'next/server'
 
 import { getCurrentUser } from '@/lib/auth/session'
 import { getStore } from '@/lib/mcp/store'
+import { duplicateInsertResult } from '@/lib/questions/indexes'
 import { payloadClient } from '@/lib/payload-client'
 import {
   importSectionCounts,
@@ -163,6 +164,9 @@ export async function POST(req: Request) {
   }
 
   let created = 0
+  // Items another request inserted between our check and our insert (overlapping
+  // retries): the unique (subject, externalId) index refuses them, we report them as skipped.
+  const raced: Array<{ index: number; id: string }> = []
   const now = new Date()
   for (let i = 0; i < plan.toCreate.length; i += INSERT_CHUNK) {
     const docs = plan.toCreate.slice(i, i + INSERT_CHUNK).map((it) => ({
@@ -180,8 +184,15 @@ export async function POST(req: Request) {
       createdAt: now,
       updatedAt: now,
     }))
+    const chunk = plan.toCreate.slice(i, i + INSERT_CHUNK)
     try {
-      created += (await questionModel.insertMany(docs, { ordered: true })).length
+      try {
+        created += (await questionModel.insertMany(docs, { ordered: false })).length
+      } catch (err) {
+        const { inserted, duplicates } = duplicateInsertResult(err, docs.length)
+        created += inserted
+        for (const d of duplicates) if (chunk[d]) raced.push({ index: chunk[d].index, id: chunk[d].externalId })
+      }
     } catch (err) {
       console.error('Question import failed after', created, 'questions:', err)
       return NextResponse.json(
@@ -189,7 +200,7 @@ export async function POST(req: Request) {
           ok: false,
           ...summary,
           created,
-          skipped: plan.skipped.length,
+          skipped: plan.skipped.length + raced.length,
           deleted,
           errors: [{ index: plan.toCreate[i]?.index ?? -1, id: null, message: `Write failed after ${created} questions; retry in append mode to finish.` }],
         },
@@ -205,12 +216,12 @@ export async function POST(req: Request) {
       collection: 'questions',
       document_id: subjectId,
       before: mode === 'replace' ? { deleted_questions: deleted, deleted_progress: deletedProgress } : null,
-      after: { mode, created, skipped: plan.skipped.length, subject: subject.title },
+      after: { mode, created, skipped: plan.skipped.length + raced.length, subject: subject.title },
       grant_id: null,
       client_name: 'web import',
       email: user.email,
     })
     .catch((err) => console.error('Import audit failed:', err))
 
-  return NextResponse.json({ ok: true, ...summary, created, skipped: plan.skipped.length, deleted, deletedProgress })
+  return NextResponse.json({ ok: true, ...summary, created, skipped: plan.skipped.length + raced.length, deleted, deletedProgress })
 }
