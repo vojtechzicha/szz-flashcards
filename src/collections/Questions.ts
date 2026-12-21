@@ -1,4 +1,4 @@
-import type { CollectionAfterDeleteHook, CollectionBeforeValidateHook, CollectionConfig } from 'payload'
+import { APIError, type CollectionAfterDeleteHook, type CollectionBeforeValidateHook, type CollectionConfig } from 'payload'
 
 import { isAdmin, isSignedIn } from '@/access'
 import { OPTION_COUNT } from '@/lib/questions/validation'
@@ -24,7 +24,7 @@ const topicBelongsToSubject: CollectionBeforeValidateHook = async ({ data, origi
   if (!subjectId || !topicId) return data
   const topic = await req.payload.findByID({ collection: 'topics', id: topicId, depth: 0, overrideAccess: true, req })
   if (idOf((topic as { subject?: unknown }).subject) !== subjectId) {
-    throw new Error('The selected topic does not belong to the selected subject.')
+    throw new APIError('The selected topic does not belong to the selected subject.', 400)
   }
   return data
 }

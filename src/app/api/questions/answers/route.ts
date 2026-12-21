@@ -6,6 +6,8 @@ import { applyAnswers, parseAnswerBatch, type ProgressRow } from '@/lib/question
 
 type Row = Record<string, any>
 
+const OBJECT_ID = /^[0-9a-f]{24}$/i
+
 /**
  * Records a batch of test-bank answers for the signed-in user (sent by the
  * client outbox). Replays and stale answers are ignored (see applyAnswers), and
@@ -26,15 +28,18 @@ export async function POST(req: Request) {
   if (!answers) return NextResponse.json({ error: 'invalid_input' }, { status: 400 })
 
   const payload = await payloadClient()
-  const ids = [...new Set(answers.map((a) => a.questionId))]
-  const existingQuestions = await payload.find({
-    collection: 'questions',
-    where: { id: { in: ids } },
-    select: { id: true },
-    pagination: false,
-    depth: 0,
-    overrideAccess: true,
-  } as any).catch(() => ({ docs: [] as Row[] }))
+  // MongoDB ids only: one malformed id would otherwise make the whole `in` query fail.
+  const ids = [...new Set(answers.map((a) => a.questionId))].filter((id) => OBJECT_ID.test(id))
+  const existingQuestions = ids.length
+    ? await payload.find({
+        collection: 'questions',
+        where: { id: { in: ids } },
+        select: { id: true },
+        pagination: false,
+        depth: 0,
+        overrideAccess: true,
+      } as any)
+    : { docs: [] as Row[] }
   const known = new Set((existingQuestions.docs as Row[]).map((d) => String(d.id)))
 
   const byQuestion = new Map<string, typeof answers>()
@@ -104,10 +109,11 @@ async function save(
       overrideAccess: true,
     } as any)
     return applied
-  } catch (err: any) {
-    // Another request created the row first (unique user+question): merge into it.
-    const duplicate = err?.code === 11000 || /duplicate|unique/i.test(String(err?.message ?? ''))
-    if (!duplicate || retried) throw err
+  } catch (err) {
+    // A parallel request (another tab, a retry) created the row first and the
+    // unique (user, question) index refused ours: merge into that row instead.
+    // Payload reports the duplicate as a localized ValidationError, so check for the row.
+    if (retried) throw err
     const fresh = await payload.find({
       collection: 'questionProgress',
       where: { and: [{ user: { equals: userId } }, { question: { equals: questionId } }] },
@@ -115,6 +121,8 @@ async function save(
       depth: 0,
       overrideAccess: true,
     } as any)
-    return save(payload, userId, questionId, (fresh.docs[0] as Row) ?? null, list, true)
+    const row = (fresh.docs[0] as Row | undefined) ?? null
+    if (!row) throw err
+    return save(payload, userId, questionId, row, list, true)
   }
 }
