@@ -3,7 +3,6 @@ import { NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/auth/session'
 import { inSections } from '@/lib/learning/questions'
 import { payloadClient } from '@/lib/payload-client'
-import { EMPTY_PROGRESS } from '@/lib/questions/progress'
 import { progressModel } from '@/lib/questions/progress-store'
 
 type Row = Record<string, any>
@@ -11,10 +10,12 @@ type Row = Record<string, any>
 /**
  * Resets the signed-in user's test-bank progress for a subject, or only for the
  * given section keys (`NO_SECTION` for questions without a section). Every
- * question in scope gets a zeroed row with `resetAt` = now (also questions not
- * answered yet), so answers from before the reset that arrive later (a batch
- * already in flight, another device syncing) are ignored instead of bringing
- * the old progress back.
+ * question in scope gets a zeroed row (also questions not answered yet) whose
+ * `resetGen` goes up by one, so answers made under the old generation that
+ * arrive later (a batch already in flight, a session opened before the reset)
+ * are ignored instead of bringing the old progress back. `rev` goes up too, so
+ * an answer write that loaded the row before the reset fails its
+ * compare-and-set and re-merges.
  */
 export async function POST(req: Request) {
   const user = await getCurrentUser()
@@ -51,7 +52,17 @@ export async function POST(req: Request) {
       updateOne: {
         filter: { user: String(user.id), question },
         update: {
-          $set: { ...EMPTY_PROGRESS, lastAnsweredAt: null, resetAt: now, updatedAt: now },
+          $set: {
+            attempts: 0,
+            correctCount: 0,
+            lastCorrect: false,
+            mastered: false,
+            lastAnsweredAt: null,
+            recentEventIds: [],
+            resetAt: now,
+            updatedAt: now,
+          },
+          $inc: { resetGen: 1, rev: 1 },
           $setOnInsert: { createdAt: now },
         },
         upsert: true,

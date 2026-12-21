@@ -26,6 +26,7 @@ export function toProgressRow(doc: Row): ProgressRow {
     mastered: !!doc.mastered,
     lastAnsweredAt: iso(doc.lastAnsweredAt),
     resetAt: iso(doc.resetAt),
+    resetGen: typeof doc.resetGen === 'number' ? doc.resetGen : 0,
     recentEventIds: Array.isArray(doc.recentEventIds) ? doc.recentEventIds.map(String) : [],
   }
 }
@@ -36,7 +37,16 @@ const toDoc = (row: ProgressRow) => ({
   resetAt: row.resetAt ? new Date(row.resetAt) : null,
 })
 
-/** Compare-and-set store for one (user, question) row; the version is the stored updatedAt. */
+/** Where-clause for a row still at `rev` (rows written before `rev` existed count as 0). */
+export function revFilter(rev: number) {
+  return rev === 0 ? { $or: [{ rev: 0 }, { rev: { $exists: false } }, { rev: null }] } : { rev }
+}
+
+/**
+ * Compare-and-set store for one (user, question) row. The version is the
+ * integer `rev`, which every writer (answers here, resets in the reset route)
+ * increments with $inc, so a write that loaded the row earlier always notices.
+ */
 export function mongoProgressStore(payload: Payload, userId: string, questionId: string): ProgressStore {
   const model = progressModel(payload)
   const key = { user: userId, question: questionId }
@@ -44,12 +54,12 @@ export function mongoProgressStore(payload: Payload, userId: string, questionId:
     async load() {
       const doc = (await model.findOne(key).lean()) as Row | null
       if (!doc) return null
-      return { row: toProgressRow(doc), version: iso(doc.updatedAt) ?? '' }
+      return { row: toProgressRow(doc), version: String(typeof doc.rev === 'number' ? doc.rev : 0) }
     },
     async insert(row) {
       const now = new Date()
       try {
-        await model.create({ ...EMPTY_PROGRESS, ...toDoc(row), ...key, createdAt: now, updatedAt: now })
+        await model.create({ ...EMPTY_PROGRESS, ...toDoc(row), ...key, rev: 1, createdAt: now, updatedAt: now })
         return 'ok'
       } catch (err: any) {
         if (err?.code === 11000) return 'conflict'
@@ -57,12 +67,9 @@ export function mongoProgressStore(payload: Payload, userId: string, questionId:
       }
     },
     async replace(version, row) {
-      // A strictly later updatedAt, so the next writer's version check sees the change.
-      const prev = version ? Date.parse(version) : 0
-      const updatedAt = new Date(Math.max(Date.now(), prev + 1))
       const res = await model.updateOne(
-        { ...key, updatedAt: version ? new Date(version) : null },
-        { $set: { ...toDoc(row), updatedAt } },
+        { ...key, ...revFilter(Number(version) || 0) },
+        { $set: { ...toDoc(row), updatedAt: new Date() }, $inc: { rev: 1 } },
       )
       return res.matchedCount === 1 ? 'ok' : 'conflict'
     },

@@ -10,6 +10,8 @@ export type PendingAnswer = {
   subjectId: string
   correct: boolean
   answeredAt: string
+  /** Reset generation of the question when the session was loaded (see progress.ts). */
+  gen?: number
 }
 
 export interface StorageLike {

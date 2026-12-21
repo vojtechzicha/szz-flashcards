@@ -7,10 +7,14 @@
 // - Order: `mastered` / `lastCorrect` follow the newest answer in time. An
 //   older answer that syncs late (another device) still counts as an attempt
 //   but doesn't change mastery.
-// - Reset: answers from before the row's `resetAt` are ignored, so a batch that
-//   was in flight during a reset can't bring the old progress back.
-// - Concurrency: rows are written with compare-and-set on a version (the
-//   stored updatedAt) and the merge is retried on conflict.
+// - Reset: a reset bumps the row's `resetGen`. Every answer carries the
+//   generation its session was loaded with; answers from an older generation
+//   (a batch in flight during the reset, a session opened before it on another
+//   device) are ignored. Generations, not timestamps, so client clock skew
+//   can't move answers across the reset.
+// - Concurrency: rows are written with compare-and-set on an integer version
+//   (`rev`) that every writer, resets included, increments atomically; the
+//   merge is retried on conflict.
 
 export type ProgressRow = {
   attempts: number
@@ -19,10 +23,11 @@ export type ProgressRow = {
   mastered: boolean
   lastAnsweredAt: string | null
   resetAt: string | null
+  resetGen: number
   recentEventIds: string[]
 }
 
-export type IncomingAnswer = { eventId?: string; correct: boolean; answeredAt: string }
+export type IncomingAnswer = { eventId?: string; correct: boolean; answeredAt: string; gen?: number }
 
 export const RECENT_EVENTS = 50
 
@@ -33,6 +38,7 @@ export const EMPTY_PROGRESS: ProgressRow = {
   mastered: false,
   lastAnsweredAt: null,
   resetAt: null,
+  resetGen: 0,
   recentEventIds: [],
 }
 
@@ -41,7 +47,7 @@ export function applyAnswers(row: ProgressRow | null, answers: readonly Incoming
   let next: ProgressRow = { ...base, recentEventIds: [...(base.recentEventIds ?? [])] }
   let applied = 0
   const seen = new Set(next.recentEventIds)
-  const resetAt = next.resetAt ? Date.parse(next.resetAt) : null
+  const resetGen = next.resetGen ?? 0
   // Stable sort: equal timestamps keep their batch order.
   const sorted = answers
     .map((a, i) => ({ a, i, at: Date.parse(a.answeredAt) }))
@@ -49,7 +55,7 @@ export function applyAnswers(row: ProgressRow | null, answers: readonly Incoming
   for (const { a, at } of sorted) {
     if (Number.isNaN(at)) continue
     if (a.eventId && seen.has(a.eventId)) continue
-    if (resetAt !== null && at <= resetAt) continue
+    if ((a.gen ?? 0) < resetGen) continue
     const last = next.lastAnsweredAt ? Date.parse(next.lastAnsweredAt) : null
     // Same millisecond: a distinct event later in the batch order wins.
     const newest = last === null || at > last || (at === last && !!a.eventId)
@@ -98,7 +104,7 @@ export async function saveAnswers(store: ProgressStore, answers: readonly Incomi
 
 // ─── Request body ───────────────────────────────────────────────────────────
 
-export type AnswerPayload = { eventId: string; questionId: string; correct: boolean; answeredAt: string }
+export type AnswerPayload = { eventId: string; questionId: string; correct: boolean; answeredAt: string; gen: number }
 
 export const MAX_ANSWERS_PER_REQUEST = 200
 
@@ -127,7 +133,9 @@ export function parseAnswerBatch(
     if (typeof a.questionId !== 'string' || a.questionId.length === 0 || a.questionId.length > 64) return null
     if (typeof a.correct !== 'boolean') return null
     if (typeof a.answeredAt !== 'string' || Number.isNaN(Date.parse(a.answeredAt))) return null
+    if (a.gen !== undefined && !(Number.isInteger(a.gen) && (a.gen as number) >= 0)) return null
     out.push({
+      gen: (a.gen as number | undefined) ?? 0,
       eventId: typeof a.eventId === 'string' ? a.eventId.slice(0, 64) : '',
       questionId: a.questionId,
       correct: a.correct,

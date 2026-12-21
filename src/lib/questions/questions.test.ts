@@ -125,14 +125,22 @@ describe('applyAnswers', () => {
     expect(r.attempts).toBe(2)
   })
 
-  it('ignores answers from before a reset (in-flight batch after reset)', () => {
-    const reset = row({ resetAt: t(10) })
+  it('ignores answers from an older reset generation, independent of timestamps', () => {
+    const reset = row({ resetAt: t(10), resetGen: 2 })
     const { applied, row: r } = applyAnswers(reset, [
-      { eventId: 'before', correct: true, answeredAt: t(9) },
-      { eventId: 'after', correct: false, answeredAt: t(11) },
+      // Made before the reset but delivered after it, even with a clock running ahead (late timestamp).
+      { eventId: 'stale', correct: true, answeredAt: t(50), gen: 1 },
+      // Made after the reset on a device whose clock runs behind (early timestamp): still counts.
+      { eventId: 'fresh', correct: false, answeredAt: t(5), gen: 2 },
+      // Legacy answers without a generation count as generation 0.
+      { eventId: 'legacy', correct: true, answeredAt: t(60) },
     ])
     expect(applied).toBe(1)
-    expect(r).toMatchObject({ attempts: 1, correctCount: 0, mastered: false, lastAnsweredAt: t(11), resetAt: t(10) })
+    expect(r).toMatchObject({ attempts: 1, correctCount: 0, mastered: false, lastAnsweredAt: t(5), resetGen: 2 })
+  })
+
+  it('a row never reset accepts generation 0', () => {
+    expect(applyAnswers(null, [{ eventId: 'a', correct: true, answeredAt: t(1), gen: 0 }]).applied).toBe(1)
   })
 
   it('remembers only the latest event ids', () => {
@@ -213,10 +221,10 @@ describe('saveAnswers (compare-and-set)', () => {
     const start: ProgressRow = { ...EMPTY_PROGRESS, attempts: 4, mastered: true, lastAnsweredAt: t(1) }
     const store = memoryStore(start, async (s) => {
       const cur = await s.load()
-      await s.replace(cur!.version, { ...EMPTY_PROGRESS, resetAt: t(10) })
+      await s.replace(cur!.version, { ...EMPTY_PROGRESS, resetAt: t(10), resetGen: 1 })
     })
-    expect(await saveAnswers(store, [{ eventId: 'late', correct: true, answeredAt: t(9) }])).toBe(0)
-    expect(store.row).toMatchObject({ attempts: 0, mastered: false, resetAt: t(10) })
+    expect(await saveAnswers(store, [{ eventId: 'late', correct: true, answeredAt: t(9), gen: 0 }])).toBe(0)
+    expect(store.row).toMatchObject({ attempts: 0, mastered: false, resetGen: 1 })
   })
 
   it('writes nothing when nothing applies', async () => {
@@ -239,7 +247,9 @@ describe('parseAnswerBatch', () => {
   const a = { eventId: 'e1', questionId: 'q1', correct: true, answeredAt: '2026-01-01T00:00:00.000Z' }
   const now = Date.parse('2026-06-01T00:00:00.000Z')
   it('accepts a valid batch with its owner', () => {
-    expect(parseAnswerBatch({ userId: 'u1', answers: [a] }, now)).toEqual({ userId: 'u1', answers: [a] })
+    expect(parseAnswerBatch({ userId: 'u1', answers: [a] }, now)).toEqual({ userId: 'u1', answers: [{ ...a, gen: 0 }] })
+    expect(parseAnswerBatch({ userId: 'u1', answers: [{ ...a, gen: 3 }] }, now)?.answers[0].gen).toBe(3)
+    expect(parseAnswerBatch({ userId: 'u1', answers: [{ ...a, gen: -1 }] }, now)).toBeNull()
     expect(parseAnswerBatch({ answers: [a] }, now)?.userId).toBeNull()
   })
 
@@ -505,5 +515,13 @@ describe('mergeQuestionPatch (MCP update_questions)', () => {
   it('clears optional fields with null', () => {
     const { changes } = mergeQuestionPatch(before, { section: null })
     expect(changes).toEqual({ section: { from: 'Part 1', to: null } })
+  })
+})
+
+describe('revFilter (progress compare-and-set version)', () => {
+  it('matches rows written before rev existed as version 0', async () => {
+    const { revFilter } = await import('./progress-store')
+    expect(revFilter(0)).toEqual({ $or: [{ rev: 0 }, { rev: { $exists: false } }, { rev: null }] })
+    expect(revFilter(4)).toEqual({ rev: 4 })
   })
 })

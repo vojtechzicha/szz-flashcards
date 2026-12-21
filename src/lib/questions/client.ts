@@ -53,7 +53,7 @@ async function sendBatch(userId: string, batch: PendingAnswer[]): Promise<SendRe
       // batch stays queued for its owner.
       body: JSON.stringify({
         userId,
-        answers: batch.map(({ eventId, questionId, correct, answeredAt }) => ({ eventId, questionId, correct, answeredAt })),
+        answers: batch.map(({ eventId, questionId, correct, answeredAt, gen }) => ({ eventId, questionId, correct, answeredAt, gen: gen ?? 0 })),
       }),
     })
     if (res.ok) return 'ok'
