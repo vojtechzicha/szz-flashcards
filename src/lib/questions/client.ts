@@ -38,7 +38,7 @@ export function browserStorage(): StorageLike {
   }
 }
 
-async function sendBatch(batch: PendingAnswer[]): Promise<SendResult> {
+async function sendBatch(userId: string, batch: PendingAnswer[]): Promise<SendResult> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), SEND_TIMEOUT_MS)
   try {
@@ -48,12 +48,16 @@ async function sendBatch(batch: PendingAnswer[]): Promise<SendResult> {
       credentials: 'include',
       keepalive: true,
       signal: controller.signal,
+      // The owner of this queue: the server refuses (409) when the signed-in
+      // user differs (e.g. another account signed in in another tab), and the
+      // batch stays queued for its owner.
       body: JSON.stringify({
+        userId,
         answers: batch.map(({ eventId, questionId, correct, answeredAt }) => ({ eventId, questionId, correct, answeredAt })),
       }),
     })
     if (res.ok) return 'ok'
-    // 400 = malformed batch, which a retry can't fix. 401 (session expired), 5xx: keep it.
+    // 400 = malformed batch, which a retry can't fix. 401 (session expired), 409 (another user signed in), 5xx: keep it.
     if (res.status === 400) return 'drop'
     return 'retry'
   } catch {
@@ -71,7 +75,7 @@ export function getAnswerQueue(userId: string): AnswerQueue {
   const q = new AnswerQueue({
     userId,
     storage: browserStorage(),
-    send: sendBatch,
+    send: (batch) => sendBatch(userId, batch),
     setTimer: (fn, ms) => window.setTimeout(fn, ms),
     clearTimer: (handle) => window.clearTimeout(handle as number),
   })

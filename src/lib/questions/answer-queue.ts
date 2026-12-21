@@ -46,6 +46,7 @@ export class AnswerQueue {
   private inFlight: Promise<void> | null = null
   private timer: unknown = null
   private failures = 0
+  private paused = 0
   private listeners = new Set<() => void>()
   /** Last send outcome, for the UI ("offline, N waiting"). */
   lastError = false
@@ -94,8 +95,26 @@ export class AnswerQueue {
     this.write(this.pending().filter((a) => !pred(a)))
   }
 
+  /**
+   * Runs `fn` with sending paused: waits for a batch already in flight, then
+   * holds new sends until `fn` settles. Used by the progress reset, so a batch
+   * holding answers for the reset questions can't land after the server-side
+   * reset (queued answers for them are removed inside `fn`).
+   */
+  async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    this.paused++
+    try {
+      if (this.inFlight) await this.inFlight.catch(() => {})
+      return await fn()
+    } finally {
+      this.paused--
+      if (this.paused === 0) void this.flush()
+    }
+  }
+
   /** Sends everything queued, batch by batch. Concurrent calls share one run. */
   flush(): Promise<void> {
+    if (this.paused > 0) return Promise.resolve()
     if (this.inFlight) return this.inFlight
     if (this.timer !== null) {
       this.opts.clearTimer?.(this.timer)
@@ -109,6 +128,7 @@ export class AnswerQueue {
 
   private async run() {
     for (;;) {
+      if (this.paused > 0) return
       const batch = this.pending().slice(0, BATCH_SIZE)
       if (batch.length === 0) {
         this.failures = 0

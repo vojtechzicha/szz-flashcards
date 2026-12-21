@@ -123,15 +123,20 @@ export function QuestionBankPanel({
     setMessage(null)
     const ids = new Set(inScope.map((q) => q.id))
     try {
-      const res = await fetch('/api/questions/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ subjectId, sections: selected }),
+      const queue = getAnswerQueue(userId)
+      // Pause the outbox (and wait for a batch already in flight) so no answer
+      // for these questions lands after the reset; the server also ignores
+      // answers older than the reset. Queued ones are dropped on success.
+      await queue.exclusive(async () => {
+        const res = await fetch('/api/questions/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ subjectId, sections: selected }),
+        })
+        if (!res.ok) throw new Error(String(res.status))
+        queue.removeWhere((a) => ids.has(a.questionId))
       })
-      if (!res.ok) throw new Error(String(res.status))
-      // Answers still queued for these questions would re-create the progress.
-      getAnswerQueue(userId).removeWhere((a) => ids.has(a.questionId))
       // An overall-learning session was built from the old mastery; start those afresh.
       for (const m of ['shuffle', 'learn'] as const) clearSession(browserStorage(), userId, subjectId, m, 'overall')
       setMastered((cur) => new Set([...cur].filter((id) => !ids.has(id))))

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { AnswerQueue, BACKOFF_MAX_MS, backoffDelay, BATCH_SIZE, queueKey, type PendingAnswer, type SendResult, type StorageLike } from './answer-queue'
-import { applyAnswers, parseAnswerBatch } from './progress'
+import { applyAnswers, EMPTY_PROGRESS, parseAnswerBatch, RECENT_EVENTS, saveAnswers, type ProgressRow } from './progress'
 import { listSessions, loadSession, saveSession } from './session-store'
 import { mergeQuestionPatch, normalizeQuestion, prepareCreateItems, questionProblems } from './validation'
 import { createQuiz } from '@/lib/learning/questions'
@@ -78,52 +78,186 @@ describe('questionProblems', () => {
 
 describe('applyAnswers', () => {
   const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString()
+  const row = (over: Partial<ProgressRow>): ProgressRow => ({ ...EMPTY_PROGRESS, ...over })
 
-  it('creates progress from the first answers; mastered follows the last one', () => {
-    const { row, applied } = applyAnswers(null, [
-      { correct: true, answeredAt: t(2) },
-      { correct: false, answeredAt: t(1) },
+  it('creates progress from the first answers; mastered follows the newest one', () => {
+    const { row: r, applied } = applyAnswers(null, [
+      { eventId: 'b', correct: true, answeredAt: t(2) },
+      { eventId: 'a', correct: false, answeredAt: t(1) },
     ])
     expect(applied).toBe(2)
-    expect(row).toEqual({ attempts: 2, correctCount: 1, lastCorrect: true, mastered: true, lastAnsweredAt: t(2) })
+    expect(r).toMatchObject({ attempts: 2, correctCount: 1, lastCorrect: true, mastered: true, lastAnsweredAt: t(2) })
+    expect(r.recentEventIds).toEqual(['a', 'b'])
   })
 
   it('a wrong answer clears mastered', () => {
-    const { row } = applyAnswers(
-      { attempts: 3, correctCount: 3, lastCorrect: true, mastered: true, lastAnsweredAt: t(5) },
-      [{ correct: false, answeredAt: t(6) }],
-    )
-    expect(row).toMatchObject({ attempts: 4, correctCount: 3, lastCorrect: false, mastered: false })
+    const { row: r } = applyAnswers(row({ attempts: 3, correctCount: 3, lastCorrect: true, mastered: true, lastAnsweredAt: t(5) }), [
+      { eventId: 'x', correct: false, answeredAt: t(6) },
+    ])
+    expect(r).toMatchObject({ attempts: 4, correctCount: 3, lastCorrect: false, mastered: false })
   })
 
-  it('ignores replays and answers older than the stored one', () => {
-    const existing = { attempts: 1, correctCount: 1, lastCorrect: true, mastered: true, lastAnsweredAt: t(5) }
-    const { row, applied } = applyAnswers(existing, [
-      { correct: true, answeredAt: t(5) },
-      { correct: false, answeredAt: t(4) },
+  it('ignores replayed events whatever their timestamp (stable identity)', () => {
+    const first = applyAnswers(null, [{ eventId: 'e1', correct: true, answeredAt: t(5) }]).row
+    const replay = applyAnswers(first, [{ eventId: 'e1', correct: true, answeredAt: t(9) }])
+    expect(replay.applied).toBe(0)
+    expect(replay.row).toEqual(first)
+  })
+
+  it('counts a late older answer as an attempt without changing mastery', () => {
+    const existing = row({ attempts: 1, correctCount: 1, lastCorrect: true, mastered: true, lastAnsweredAt: t(5), recentEventIds: ['n'] })
+    const { row: r, applied } = applyAnswers(existing, [{ eventId: 'old', correct: false, answeredAt: t(4) }])
+    expect(applied).toBe(1)
+    expect(r).toMatchObject({ attempts: 2, correctCount: 1, mastered: true, lastAnsweredAt: t(5) })
+  })
+
+  it('skips older answers without an event id (cannot tell them from replays)', () => {
+    const existing = row({ attempts: 1, lastAnsweredAt: t(5) })
+    expect(applyAnswers(existing, [{ correct: false, answeredAt: t(5) }]).applied).toBe(0)
+  })
+
+  it('keeps batch order for equal timestamps (clamped batch): wrong then right ends mastered', () => {
+    const { row: r } = applyAnswers(null, [
+      { eventId: 'w', correct: false, answeredAt: t(3) },
+      { eventId: 'r', correct: true, answeredAt: t(3) },
     ])
-    expect(applied).toBe(0)
-    expect(row).toEqual(existing)
+    expect(r.mastered).toBe(true)
+    expect(r.attempts).toBe(2)
+  })
+
+  it('ignores answers from before a reset (in-flight batch after reset)', () => {
+    const reset = row({ resetAt: t(10) })
+    const { applied, row: r } = applyAnswers(reset, [
+      { eventId: 'before', correct: true, answeredAt: t(9) },
+      { eventId: 'after', correct: false, answeredAt: t(11) },
+    ])
+    expect(applied).toBe(1)
+    expect(r).toMatchObject({ attempts: 1, correctCount: 0, mastered: false, lastAnsweredAt: t(11), resetAt: t(10) })
+  })
+
+  it('remembers only the latest event ids', () => {
+    const many = Array.from({ length: RECENT_EVENTS + 5 }, (_, i) => ({ eventId: `e${i}`, correct: true, answeredAt: t(i) }))
+    const { row: r } = applyAnswers(null, many)
+    expect(r.recentEventIds).toHaveLength(RECENT_EVENTS)
+    expect(r.recentEventIds.at(-1)).toBe(`e${RECENT_EVENTS + 4}`)
   })
 
   it('skips invalid timestamps', () => {
-    expect(applyAnswers(null, [{ correct: true, answeredAt: 'nope' }]).applied).toBe(0)
+    expect(applyAnswers(null, [{ eventId: 'x', correct: true, answeredAt: 'nope' }]).applied).toBe(0)
+  })
+})
+
+describe('saveAnswers (compare-and-set)', () => {
+  const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString()
+
+  /** In-memory store; `interleave` runs once before the first write, like a parallel request. */
+  function memoryStore(initial: ProgressRow | null, interleave?: (s: ReturnType<typeof memoryStore>) => Promise<void>) {
+    let stored: { row: ProgressRow; version: string } | null = initial ? { row: initial, version: 'v0' } : null
+    let n = 0
+    let pending = interleave
+    const store = {
+      writes: 0,
+      get row() {
+        return stored?.row ?? null
+      },
+      async load() {
+        return stored ? { row: stored.row, version: stored.version } : null
+      },
+      async insert(row: ProgressRow) {
+        if (pending) {
+          const run = pending
+          pending = undefined
+          await run(store)
+        }
+        if (stored) return 'conflict' as const
+        stored = { row, version: `v${++n}` }
+        store.writes++
+        return 'ok' as const
+      },
+      async replace(version: string, row: ProgressRow) {
+        if (pending) {
+          const run = pending
+          pending = undefined
+          await run(store)
+        }
+        if (!stored || stored.version !== version) return 'conflict' as const
+        stored = { row, version: `v${++n}` }
+        store.writes++
+        return 'ok' as const
+      },
+    }
+    return store
+  }
+
+  it('merges into a row another request changed in the meantime (no lost attempt, newest wins)', async () => {
+    const start: ProgressRow = { ...EMPTY_PROGRESS, attempts: 1, correctCount: 0, lastAnsweredAt: t(1), recentEventIds: ['a'] }
+    const store = memoryStore(start, async (s) => {
+      // A parallel request saves a NEWER correct answer first.
+      await saveAnswers(s, [{ eventId: 'c', correct: true, answeredAt: t(3) }])
+    })
+    // This request carries an OLDER wrong answer.
+    await saveAnswers(store, [{ eventId: 'b', correct: false, answeredAt: t(2) }])
+    expect(store.row).toMatchObject({ attempts: 3, correctCount: 1, mastered: true, lastAnsweredAt: t(3) })
+    expect(store.row!.recentEventIds.sort()).toEqual(['a', 'b', 'c'])
+  })
+
+  it('falls back to merging when a parallel request inserted the row first', async () => {
+    const store = memoryStore(null, async (s) => {
+      await saveAnswers(s, [{ eventId: 'p', correct: true, answeredAt: t(5) }])
+    })
+    expect(await saveAnswers(store, [{ eventId: 'q', correct: true, answeredAt: t(6) }])).toBe(1)
+    expect(store.row).toMatchObject({ attempts: 2, correctCount: 2, mastered: true })
+  })
+
+  it('re-reads a reset that happened during the request and drops the older answer', async () => {
+    const start: ProgressRow = { ...EMPTY_PROGRESS, attempts: 4, mastered: true, lastAnsweredAt: t(1) }
+    const store = memoryStore(start, async (s) => {
+      const cur = await s.load()
+      await s.replace(cur!.version, { ...EMPTY_PROGRESS, resetAt: t(10) })
+    })
+    expect(await saveAnswers(store, [{ eventId: 'late', correct: true, answeredAt: t(9) }])).toBe(0)
+    expect(store.row).toMatchObject({ attempts: 0, mastered: false, resetAt: t(10) })
+  })
+
+  it('writes nothing when nothing applies', async () => {
+    const store = memoryStore({ ...EMPTY_PROGRESS, recentEventIds: ['a'], lastAnsweredAt: t(1), attempts: 1 })
+    expect(await saveAnswers(store, [{ eventId: 'a', correct: true, answeredAt: t(1) }])).toBe(0)
+    expect(store.writes).toBe(0)
+  })
+
+  it('gives up after too many conflicts', async () => {
+    const store = {
+      load: async () => ({ row: EMPTY_PROGRESS, version: 'v' }),
+      insert: async () => 'conflict' as const,
+      replace: async () => 'conflict' as const,
+    }
+    await expect(saveAnswers(store, [{ eventId: 'x', correct: true, answeredAt: t(1) }])).rejects.toThrow()
   })
 })
 
 describe('parseAnswerBatch', () => {
   const a = { eventId: 'e1', questionId: 'q1', correct: true, answeredAt: '2026-01-01T00:00:00.000Z' }
-  it('accepts a valid batch', () => {
-    expect(parseAnswerBatch({ answers: [a] }, Date.parse('2026-06-01T00:00:00.000Z'))).toEqual([a])
+  const now = Date.parse('2026-06-01T00:00:00.000Z')
+  it('accepts a valid batch with its owner', () => {
+    expect(parseAnswerBatch({ userId: 'u1', answers: [a] }, now)).toEqual({ userId: 'u1', answers: [a] })
+    expect(parseAnswerBatch({ answers: [a] }, now)?.userId).toBeNull()
   })
-  it('clamps timestamps from a clock running ahead', () => {
-    const now = Date.parse('2026-01-01T00:00:00.000Z')
-    const ahead = { ...a, answeredAt: '2026-01-01T01:00:00.000Z' }
-    const slight = { ...a, answeredAt: '2026-01-01T00:00:30.000Z' }
-    expect(parseAnswerBatch({ answers: [ahead, slight] }, now)?.map((x) => x.answeredAt)).toEqual([
-      '2026-01-01T00:00:00.000Z',
-      '2026-01-01T00:00:30.000Z',
-    ])
+
+  it('shifts a batch from a clock running ahead as a whole, keeping order and spacing', () => {
+    const base = Date.parse('2026-01-01T00:00:00.000Z')
+    const at = (ms: number) => new Date(ms).toISOString()
+    const batch = {
+      answers: [
+        { ...a, eventId: 'w', answeredAt: at(base + 3_600_000) },
+        { ...a, eventId: 'r', answeredAt: at(base + 3_605_000) },
+      ],
+    }
+    const out = parseAnswerBatch(batch, base)!.answers
+    expect(out.map((x) => x.answeredAt)).toEqual([at(base - 5_000), at(base)])
+    expect(out.map((x) => x.eventId)).toEqual(['w', 'r'])
+    // Slight skew (under a minute) is left alone.
+    const slight = parseAnswerBatch({ answers: [{ ...a, answeredAt: at(base + 30_000) }] }, base)!.answers
+    expect(slight[0].answeredAt).toBe(at(base + 30_000))
   })
 
   it('rejects malformed batches', () => {
@@ -255,6 +389,43 @@ describe('AnswerQueue', () => {
     queue.enqueue(answer(2, 's2'))
     queue.removeWhere((a) => a.subjectId === 's1')
     expect(queue.pending().map((a) => a.eventId)).toEqual(['e2'])
+  })
+
+  it('exclusive() waits for the batch in flight and holds new sends until done (progress reset)', async () => {
+    const storage = new MemoryStorage()
+    const log: string[] = []
+    let release!: () => void
+    const queue = new AnswerQueue({
+      userId: 'u1',
+      storage,
+      send: (batch) => {
+        log.push(`send ${batch.map((x) => x.eventId).join(',')}`)
+        if (batch[0].eventId === 'e1') return new Promise<SendResult>((r) => (release = () => r('ok')))
+        return Promise.resolve('ok')
+      },
+    })
+    queue.enqueue(answer(1)) // e1 goes in flight
+    const reset = queue.exclusive(async () => {
+      log.push('reset')
+      queue.enqueue(answer(2)) // answered meanwhile: must not be sent during the reset
+      log.push(`pending ${queue.pending().length}`)
+    })
+    await Promise.resolve()
+    expect(log).toEqual(['send e1'])
+    release()
+    await reset
+    await queue.flush()
+    expect(log).toEqual(['send e1', 'reset', 'pending 1', 'send e2'])
+    expect(queue.pending()).toEqual([])
+  })
+
+  it('exclusive() releases the pause when the reset fails', async () => {
+    const storage = new MemoryStorage()
+    const queue = new AnswerQueue({ userId: 'u1', storage, send: async () => 'ok' })
+    await expect(queue.exclusive(async () => { throw new Error('offline') })).rejects.toThrow('offline')
+    queue.enqueue(answer(3))
+    await queue.flush()
+    expect(queue.pending()).toEqual([])
   })
 
   it('caps the backoff', () => {

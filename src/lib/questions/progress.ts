@@ -1,10 +1,16 @@
-// Server-side merge of answers into a questionProgress row. Pure, so the
-// retry/out-of-order rules are unit-tested.
+// Server-side merge of answers into a questionProgress row. Pure (the storage
+// is injected), so the retry, ordering and concurrency rules are unit-tested.
 //
-// The client queue may resend a batch whose response got lost, and two devices
-// may sync out of order. An answer only counts when it is newer than the last
-// one stored for that question: replays are ignored, and `mastered` always
-// reflects the latest answer in time.
+// - Identity: every answer carries the client's eventId; the row remembers the
+//   last RECENT_EVENTS ids, so a batch resent after a lost response is a no-op
+//   whatever its timestamps.
+// - Order: `mastered` / `lastCorrect` follow the newest answer in time. An
+//   older answer that syncs late (another device) still counts as an attempt
+//   but doesn't change mastery.
+// - Reset: answers from before the row's `resetAt` are ignored, so a batch that
+//   was in flight during a reset can't bring the old progress back.
+// - Concurrency: rows are written with compare-and-set on a version (the
+//   stored updatedAt) and the merge is retried on conflict.
 
 export type ProgressRow = {
   attempts: number
@@ -12,9 +18,13 @@ export type ProgressRow = {
   lastCorrect: boolean
   mastered: boolean
   lastAnsweredAt: string | null
+  resetAt: string | null
+  recentEventIds: string[]
 }
 
-export type IncomingAnswer = { correct: boolean; answeredAt: string }
+export type IncomingAnswer = { eventId?: string; correct: boolean; answeredAt: string }
+
+export const RECENT_EVENTS = 50
 
 export const EMPTY_PROGRESS: ProgressRow = {
   attempts: 0,
@@ -22,43 +32,93 @@ export const EMPTY_PROGRESS: ProgressRow = {
   lastCorrect: false,
   mastered: false,
   lastAnsweredAt: null,
+  resetAt: null,
+  recentEventIds: [],
 }
 
 export function applyAnswers(row: ProgressRow | null, answers: readonly IncomingAnswer[]): { row: ProgressRow; applied: number } {
-  let next: ProgressRow = { ...(row ?? EMPTY_PROGRESS) }
+  const base = row ?? EMPTY_PROGRESS
+  let next: ProgressRow = { ...base, recentEventIds: [...(base.recentEventIds ?? [])] }
   let applied = 0
-  const sorted = [...answers].sort((a, b) => Date.parse(a.answeredAt) - Date.parse(b.answeredAt))
-  for (const a of sorted) {
-    const at = Date.parse(a.answeredAt)
+  const seen = new Set(next.recentEventIds)
+  const resetAt = next.resetAt ? Date.parse(next.resetAt) : null
+  // Stable sort: equal timestamps keep their batch order.
+  const sorted = answers
+    .map((a, i) => ({ a, i, at: Date.parse(a.answeredAt) }))
+    .sort((x, y) => x.at - y.at || x.i - y.i)
+  for (const { a, at } of sorted) {
     if (Number.isNaN(at)) continue
-    if (next.lastAnsweredAt && at <= Date.parse(next.lastAnsweredAt)) continue
+    if (a.eventId && seen.has(a.eventId)) continue
+    if (resetAt !== null && at <= resetAt) continue
+    const last = next.lastAnsweredAt ? Date.parse(next.lastAnsweredAt) : null
+    // Same millisecond: a distinct event later in the batch order wins.
+    const newest = last === null || at > last || (at === last && !!a.eventId)
+    // Without an event id an older answer can't be told apart from a replay: skip it.
+    if (!newest && !a.eventId) continue
     next = {
+      ...next,
       attempts: next.attempts + 1,
       correctCount: next.correctCount + (a.correct ? 1 : 0),
-      lastCorrect: a.correct,
-      mastered: a.correct,
-      lastAnsweredAt: new Date(at).toISOString(),
+      ...(newest ? { lastCorrect: a.correct, mastered: a.correct, lastAnsweredAt: new Date(at).toISOString() } : {}),
+    }
+    if (a.eventId) {
+      seen.add(a.eventId)
+      next.recentEventIds = [...next.recentEventIds, a.eventId].slice(-RECENT_EVENTS)
     }
     applied++
   }
   return { row: next, applied }
 }
 
+// ─── Compare-and-set save ───────────────────────────────────────────────────
+
+export type StoredProgress = { row: ProgressRow; version: string }
+
+export interface ProgressStore {
+  load(): Promise<StoredProgress | null>
+  /** Inserts a new row; 'conflict' when one already exists (unique user+question). */
+  insert(row: ProgressRow): Promise<'ok' | 'conflict'>
+  /** Replaces the row only if it still has `version`; 'conflict' otherwise. */
+  replace(version: string, row: ProgressRow): Promise<'ok' | 'conflict'>
+}
+
+export const MAX_SAVE_ATTEMPTS = 8
+
+/** Merges answers into the stored row, re-reading and retrying when another request wrote it first. */
+export async function saveAnswers(store: ProgressStore, answers: readonly IncomingAnswer[]): Promise<number> {
+  for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt++) {
+    const current = await store.load()
+    const { row, applied } = applyAnswers(current?.row ?? null, answers)
+    if (applied === 0) return 0
+    const result = current ? await store.replace(current.version, row) : await store.insert(row)
+    if (result === 'ok') return applied
+  }
+  throw new Error('Progress row kept changing; giving up for now (the client will retry).')
+}
+
+// ─── Request body ───────────────────────────────────────────────────────────
+
 export type AnswerPayload = { eventId: string; questionId: string; correct: boolean; answeredAt: string }
 
 export const MAX_ANSWERS_PER_REQUEST = 200
 
-/** Tolerated clock skew of the client; later timestamps are clamped to the server time. */
+/** Tolerated clock skew of the client before its timestamps are shifted. */
 export const MAX_FUTURE_SKEW_MS = 60_000
 
 /**
- * Validates the body of POST /api/questions/answers. A device whose clock runs
- * ahead would store a future `lastAnsweredAt` and make every later answer look
- * stale, so timestamps beyond `now` (plus a minute) are clamped to `now`.
+ * Validates the body of POST /api/questions/answers: `{ userId, answers }`.
+ * A device whose clock runs ahead would store future timestamps and make
+ * later answers look stale, so when the newest answer is more than a minute
+ * ahead, the whole batch is shifted back by the same offset: order and spacing
+ * within the batch are kept (identity is the eventId, not the time).
  */
-export function parseAnswerBatch(body: unknown, now: number = Date.now()): AnswerPayload[] | null {
+export function parseAnswerBatch(
+  body: unknown,
+  now: number = Date.now(),
+): { userId: string | null; answers: AnswerPayload[] } | null {
   if (!body || typeof body !== 'object') return null
-  const list = (body as { answers?: unknown }).answers
+  const b = body as { answers?: unknown; userId?: unknown }
+  const list = b.answers
   if (!Array.isArray(list) || list.length === 0 || list.length > MAX_ANSWERS_PER_REQUEST) return null
   const out: AnswerPayload[] = []
   for (const item of list) {
@@ -71,8 +131,14 @@ export function parseAnswerBatch(body: unknown, now: number = Date.now()): Answe
       eventId: typeof a.eventId === 'string' ? a.eventId.slice(0, 64) : '',
       questionId: a.questionId,
       correct: a.correct,
-      answeredAt: Date.parse(a.answeredAt) > now + MAX_FUTURE_SKEW_MS ? new Date(now).toISOString() : a.answeredAt,
+      answeredAt: new Date(Date.parse(a.answeredAt)).toISOString(),
     })
   }
-  return out
+  const newest = Math.max(...out.map((a) => Date.parse(a.answeredAt)))
+  if (newest > now + MAX_FUTURE_SKEW_MS) {
+    const offset = newest - now
+    for (const a of out) a.answeredAt = new Date(Date.parse(a.answeredAt) - offset).toISOString()
+  }
+  const userId = typeof b.userId === 'string' && b.userId ? b.userId : null
+  return { userId, answers: out }
 }
