@@ -214,3 +214,41 @@ export function externalIdConflicts(
   }
   return problems
 }
+
+/**
+ * Orders updates so that an external_id is released (cleared, renamed or moved
+ * to another subject) before another question takes it: writes run one by one
+ * and the unique (subject, externalId) index refuses a transfer in the wrong
+ * order. `takes` / `releases` are "subject\0id" keys (null when the update
+ * doesn't take / release one). A cycle (e.g. two questions swapping ids) can't
+ * be executed one write at a time and is returned instead.
+ */
+export function orderExternalIdTransfers<T extends { takes: string | null; releases: string | null }>(
+  items: readonly T[],
+): { ordered: T[] } | { cycle: T[] } {
+  const releaser = new Map<string, number>()
+  items.forEach((item, i) => {
+    if (item.releases) releaser.set(item.releases, i)
+  })
+  const after = new Map<number, number>() // item index → index of the item it must follow
+  items.forEach((item, i) => {
+    const r = item.takes ? releaser.get(item.takes) : undefined
+    if (r !== undefined && r !== i) after.set(i, r)
+  })
+  const done = new Set<number>()
+  const ordered: T[] = []
+  let progress = true
+  while (ordered.length < items.length && progress) {
+    progress = false
+    items.forEach((item, i) => {
+      if (done.has(i)) return
+      const dep = after.get(i)
+      if (dep !== undefined && !done.has(dep)) return
+      done.add(i)
+      ordered.push(item)
+      progress = true
+    })
+  }
+  if (ordered.length < items.length) return { cycle: items.filter((_, i) => !done.has(i)) }
+  return { ordered }
+}

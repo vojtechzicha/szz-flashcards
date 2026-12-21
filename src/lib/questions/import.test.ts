@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { importSectionCounts, mapImportItems, parseImportJson, planImport, previewOf } from './import'
 import { duplicateInsertResult } from './indexes'
-import { externalIdConflicts, prepareCreateItems } from './validation'
+import { externalIdConflicts, orderExternalIdTransfers, prepareCreateItems } from './validation'
 
 // Neutral dummy content only: this repository is public.
 const item = (n: number, over: Record<string, unknown> = {}) => ({
@@ -189,5 +189,28 @@ describe('duplicateInsertResult (overlapping append imports)', () => {
     const other = Object.assign(new Error('boom'), { writeErrors: [{ index: 0, code: 121 }] })
     expect(() => duplicateInsertResult(other, 1)).toThrow('boom')
     expect(() => duplicateInsertResult(new Error('network'), 1)).toThrow('network')
+  })
+})
+
+describe('orderExternalIdTransfers (MCP update_questions write order)', () => {
+  const u = (id: string, takes: string | null, releases: string | null) => ({ id, takes, releases })
+  it('runs the release before the assignment that needs it', () => {
+    // A takes X, which B (listed later) releases by renaming to Y.
+    const out = orderExternalIdTransfers([u('A', 's\0X', null), u('B', 's\0Y', 's\0X'), u('C', null, null)])
+    expect('ordered' in out && out.ordered.map((x) => x.id)).toEqual(['B', 'C', 'A'])
+  })
+  it('handles chains and keeps request order otherwise', () => {
+    const out = orderExternalIdTransfers([u('A', 's\0X', null), u('B', 's\0Y', 's\0X'), u('C', 's\0Z', 's\0Y')])
+    expect('ordered' in out && out.ordered.map((x) => x.id)).toEqual(['C', 'B', 'A'])
+    const plain = orderExternalIdTransfers([u('A', 's\0P', null), u('B', null, 's\0Q')])
+    expect('ordered' in plain && plain.ordered.map((x) => x.id)).toEqual(['A', 'B'])
+  })
+  it('reports a swap as a cycle', () => {
+    const out = orderExternalIdTransfers([u('A', 's\0Y', 's\0X'), u('B', 's\0X', 's\0Y'), u('C', null, null)])
+    expect('cycle' in out && out.cycle.map((x) => x.id)).toEqual(['A', 'B'])
+  })
+  it('a question keeping its own id is not a dependency on itself', () => {
+    const out = orderExternalIdTransfers([u('A', 's2\0X', 's1\0X')])
+    expect('ordered' in out && out.ordered.map((x) => x.id)).toEqual(['A'])
   })
 })
