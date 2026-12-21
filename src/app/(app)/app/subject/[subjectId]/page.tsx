@@ -4,6 +4,9 @@ import { notFound } from 'next/navigation'
 import { payloadClient } from '@/lib/payload-client'
 import { ServerT } from '@/lib/i18n/server'
 import { ModeChooser } from '@/components/ModeChooser'
+import { QuestionBankPanel } from '@/components/QuestionBankPanel'
+import { getCurrentUser } from '@/lib/auth/session'
+import { masteredIds, questionRefs } from '@/lib/questions/server'
 
 export default async function SubjectPage({ params }: { params: Promise<{ subjectId: string }> }) {
   const { subjectId } = await params
@@ -30,6 +33,9 @@ export default async function SubjectPage({ params }: { params: Promise<{ subjec
   const studyId = typeof subj.study === 'object' ? String(subj.study?.id) : String(subj.study ?? '')
 
   const t = await ServerT()
+  const user = await getCurrentUser()
+  const questions = user ? await questionRefs(subjectId) : []
+  const mastered = user && questions.length ? await masteredIds(user.id, questions.map((q) => q.id)) : []
 
   let topics: { docs: Array<{ id: string | number; title: string }>; totalDocs: number } | null = null
   if (subj.mode === 'topical') {
@@ -54,6 +60,14 @@ export default async function SubjectPage({ params }: { params: Promise<{ subjec
       </Link>
       <h1 className="text-3xl font-semibold tracking-tight mt-2 mb-2">{subj.title}</h1>
       <ModeChooser scope="subject" id={String(subj.id)} label={t('subject.studyAll')} />
+      {user && questions.length > 0 ? (
+        <QuestionBankPanel
+          subjectId={String(subj.id)}
+          userId={String(user.id)}
+          questions={questions}
+          masteredIds={mastered}
+        />
+      ) : null}
       {topics && topics.totalDocs > 0 ? (
         <>
           <h2 className="text-sm uppercase tracking-wider text-[color:var(--color-text-dim)] mt-8 mb-3">

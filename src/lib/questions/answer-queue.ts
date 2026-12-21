@@ -79,7 +79,8 @@ export class AnswerQueue {
     return () => this.listeners.delete(fn)
   }
 
-  private emit() {
+  /** Tells subscribers to re-read the queue (also used when another tab changed it). */
+  emit() {
     for (const fn of this.listeners) fn()
   }
 
