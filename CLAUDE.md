@@ -19,6 +19,8 @@ Multi-deck flashcard study app: Next.js 16 + Payload CMS 3 (single repo, single 
 - `topics` — child of subject (only for topical subjects).
 - `cards` — `front` and `back` are Payload Lexical rich text. Custom blocks: `mathBlock` (rendered as `<div class="math-block">`), `code` (fenced code, → `<pre class="code-block">`), `fraction` (inline, → `<span class="frac">`), `tag` (inline, → `<span class="tag">`). Frontend renderer is `src/lexical/render.tsx`. Legacy HTML importer is `src/lexical/html-import.ts`.
 - `progress` — per-user per-card state. Composite unique index on `(user, card)`.
+- `questions` — test bank (single choice, Moodle-style). `subject` (required), `topic` (optional even for topical subjects, but must belong to the subject; deliberately not the card placement rule), `section` (free text for filtering/stats), `order`, `stem`, `options` (exactly 4 × `{ text, explanation }`), `correct` (0–3, 0 = A), `source`, `note`, auto `preview`. Plain text, not Lexical. Admin-only writes. An `afterDelete` hook removes the question's progress rows (admin, REST and MCP alike). Shape rules live in `src/lib/questions/validation.ts`, shared by the MCP tools.
+- `questionProgress` — per-user per-question state: `attempts`, `correctCount`, `lastCorrect`, `mastered` (= last answer correct; a wrong answer clears it), `lastAnsweredAt`. Composite unique index on `(user, question)` (Mongo collection `questionprogresses`, built by Mongoose `autoIndex` on connect).
 
 ## Learning modes
 
@@ -30,13 +32,24 @@ Multi-deck flashcard study app: Next.js 16 + Payload CMS 3 (single repo, single 
 
 Session state is React-only (no `sessions` collection). Marks write through to `progress` via `POST /api/progress/mark`.
 
+### Test bank (`questions`)
+
+Pure logic in `src/lib/learning/questions.ts` (tested in `questions.test.ts`):
+- **Shuffle** (`mode=shuffle`) — every question in scope once, random order; summary with score and the wrong ones, "Practise wrong ones" starts a learn session on them (`scope=wrong`).
+- **Shuffle and learn** (`mode=learn`) — random order; a wrong answer re-inserts the question 2–5 places later (same `REINSERT_OFFSET_*` as `markUnknown`, clamped), a correct one leaves the deck; done when every question was answered correctly once. Not built on `LearningState` (no drain mode or known-card filler).
+- **Scope** — `fresh`: all questions in the chosen sections; `overall`: only questions not yet `mastered` (server progress plus answers still in the outbox), so repeated sessions converge to the whole bank.
+- Option order is reshuffled on every showing (`optionOrder[display] = original`), explanations stay with their option. Questions without a section are the `NO_SECTION` bucket.
+
+Flaky-network design: `/app/questions/[subjectId]` loads the subject's whole question set and the user's mastered ids in one request; after that nothing waits on the network. The session (ids, order, counters, current answer; no text) is mirrored to localStorage per user + subject + mode + scope (`src/lib/questions/session-store.ts`), so a reload resumes and the subject block offers "Continue". Answers go to a per-user outbox in localStorage (`src/lib/questions/answer-queue.ts`, wired in `client.ts`) that sends FIFO batches to `POST /api/questions/answers`, retries with exponential backoff (1 s → 60 s) and flushes on `online` / tab visible. The server merge (`src/lib/questions/progress.ts`) only applies answers newer than the stored `lastAnsweredAt`, so resent batches are no-ops and `mastered` follows the latest answer in time (an older answer synced late from another device is dropped). `POST /api/questions/reset` deletes the user's progress for a subject or some sections; the client also drops queued answers and saved overall sessions for them.
+
 ## Key paths
 
 - `src/payload.config.ts` — Payload config (collections, admin theme, i18n).
 - `src/lexical/{blocks,editor,render,html-import}.ts` — card rich text plumbing.
 - `src/lib/auth/session.ts` — `getCurrentUser()` resolves either auth path.
 - `src/components/LearnSession.tsx` — flip / swipe / keyboard / mark.
-- `src/lib/mcp/` — MCP endpoint plumbing: `oauth.ts` (authorization server), `store.ts` (`mcp_*` Mongo collections), `tools/` (structure, cards, audit).
+- `src/components/QuestionBankPanel.tsx` (subject block) and `QuestionSession.tsx` (test-bank session); `src/lib/questions/` (validation, outbox, session store, server loaders).
+- `src/lib/mcp/` — MCP endpoint plumbing: `oauth.ts` (authorization server), `store.ts` (`mcp_*` Mongo collections), `tools/` (structure, cards, questions, audit).
 - `src/lexical/markdown.ts` — Card Markdown ⇄ Lexical; keep it in sync with the card editor features and blocks.
 - `src/seed/seed-szz.ts` — one-shot import from `legacy/flashcards.js` (302 cards / 9 subjects / 20 topics).
 
@@ -54,7 +67,7 @@ cp .env.example .env.local   # then fill PAYLOAD_SECRET, AUTH_SECRET
 pnpm dev                      # auto-starts mongo, runs next dev, stops mongo on exit if it wasn't already up
 # create first admin via Payload first-run at /admin, then:
 pnpm seed                     # imports the legacy SZZ deck
-pnpm vitest                   # unit tests (learning algorithms, Card Markdown, MCP OAuth)
+pnpm vitest                   # unit tests (learning algorithms, test bank, Card Markdown, MCP OAuth)
 ```
 
 Scripts:

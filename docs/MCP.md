@@ -29,6 +29,7 @@ The "Claude" link in the app header (`/app/connections`) shows the connector add
 | Subjects | `create_subject`, `update_subject`, `delete_subject` |
 | Topics | `create_topic`, `update_topic`, `delete_topic` |
 | Cards | `list_cards`, `search_cards`, `create_cards`, `update_cards`, `delete_cards` (batches of up to 200) |
+| Test questions | `list_questions`, `get_question_stats`, `create_questions`, `update_questions`, `delete_questions` (batches of up to 200) |
 | Helpers | `preview_card_markdown`, `list_recent_changes` |
 
 Every tool goes through Payload's Local API as the connector's user with access control on, so the collection rules
@@ -36,6 +37,49 @@ and hooks apply exactly as in the admin (admin-only writes, flat vs topical plac
 and deletes take `dry_run`. Batch writes validate every item (placement, Markdown, KaTeX) before saving any of them.
 New cards are appended after the last card of their topic or flat subject unless `order` is given. Deleting cards
 also deletes everyone's progress rows for them.
+
+`get_study` and `list_studies` also report `question_count` (per subject and topic in `get_study`). `delete_subject`
+with `cascade` deletes the subject's questions too; `delete_topic` keeps the topic's questions in the subject without
+a topic (`questions_detached`).
+
+## Test questions
+
+A test-bank question is plain text (not Card Markdown):
+
+```json
+{
+  "subject_id": "…",
+  "topic_id": "… (optional, must belong to the subject; allowed for topical subjects too)",
+  "section": "Part 3: Interest rates (optional, free text for filtering and stats)",
+  "stem": "Which colour do you get by mixing blue and yellow?",
+  "options": [
+    { "text": "Green", "explanation": "Blue and yellow pigments mix to green." },
+    { "text": "Purple", "explanation": "Purple needs red and blue." },
+    { "text": "Orange", "explanation": "Orange needs red and yellow." },
+    { "text": "Brown", "explanation": "Brown mixes all three primaries." }
+  ],
+  "correct": 0,
+  "source": "S-12 (optional)",
+  "note": "(optional)",
+  "order": 7
+}
+```
+
+- `options` must be exactly four, in A–D order, each with a non-empty `text` and `explanation`; `correct` is 0–3
+  (0 = A). Learners see the options reshuffled, so don't write "both A and B" style options.
+- `list_questions` takes `subject_id`, `topic_id` or `question_ids`, optionally `section` (`""` = questions without a
+  section), `include_content: false` for a compact list, and `limit` / `page` (default 100 per page, max 500).
+  Results include `correct_letter`.
+- `get_question_stats` (`subject_id`) returns totals per section and topic, with how many the connected user has
+  mastered (their last answer was correct).
+- `create_questions` takes up to 200 items; `subject_id`, `topic_id` and `section` can be given once at the top level as
+  defaults. Every item (shape and placement) is validated before any is saved, and the error lists every problem.
+  Without `order`, questions are appended after the subject's last question. Returns the new ids.
+- `update_questions` changes only the fields passed; `options` replaces all four at once; `null` clears `topic_id`,
+  `section`, `source` or `note`. The merged question is validated as a whole (e.g. changing only `correct`). Moving to
+  another `subject_id` clears the topic unless a topic under the new subject is given. `dry_run` shows the diff.
+- `delete_questions` deletes questions and everyone's progress on them (`dry_run` reports the counts).
+- Writes are admin-only and audited like cards (`list_recent_changes` with `collection: "questions"`).
 
 ## Card Markdown
 
@@ -114,5 +158,6 @@ npx @modelcontextprotocol/inspector
 In the Inspector, connect to `http://localhost:3000/api/mcp` with Streamable HTTP. Its callback is a loopback
 address, so it registers without extra configuration.
 
-Unit tests: `src/lib/mcp/__tests__/oauth.test.ts` (OAuth flow, in-memory store) and `src/lexical/markdown.test.ts`
-(Card Markdown, including the legacy-deck round trip).
+Unit tests: `src/lib/mcp/__tests__/oauth.test.ts` (OAuth flow, in-memory store), `src/lexical/markdown.test.ts`
+(Card Markdown, including the legacy-deck round trip) and `src/lib/questions/questions.test.ts` (question validation,
+`create_questions` defaults, `update_questions` merging).

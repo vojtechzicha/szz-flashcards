@@ -84,6 +84,20 @@ Content (study/subject/topic/card text) is stored as-is — no per-card translat
 
 Per-user progress (known / unknown counts, last seen) is persisted in the `progress` collection and surfaced on the Stats page.
 
+## Test bank (single-choice questions)
+
+Besides cards, a subject can hold a bank of single-choice questions (four options A–D, one correct, an explanation for every option), meant for practising Moodle-style tests. They live in the `questions` collection (admin: Content → Test questions, or via the Claude connector) and can carry a free-text `section` (e.g. "Part 3: Interest rates") used for filtering and stats.
+
+On the subject page, the **Test questions** block shows the total, how many you have mastered (your last answer was correct) and a per-section breakdown. Pick sections (default all), then:
+
+- **Mode** — *Shuffle*: every question once in random order, then a score and the list of wrong ones with "Practise wrong ones". *Shuffle and learn*: a wrong answer comes back 2–5 questions later, a correct one leaves; the session ends when everything was answered correctly once.
+- **Scope** — *Fresh session*: all questions in the chosen sections. *Overall learning*: only questions not yet mastered (progress is stored on the server, so it carries across devices); repeat until the whole bank is mastered.
+- **Restart session** (inside a session) and **Reset overall progress** (in the block, for all or the selected sections, with a confirmation).
+
+Options are reshuffled every time a question is shown. Answer by tapping or with keys 1–4 / A–D; Enter, Space or → goes on. After answering, the explanation of your choice and of the correct option appear, and "Show explanations for all options" shows the rest.
+
+Built for flaky connections (trains): the whole question set loads with the page, the running session is kept in `localStorage` (a reload resumes it; the block offers "Continue unfinished session"), and answers are queued locally and synced with retries when the connection is back. Answers count towards overall progress in every mode.
+
 ## Project structure
 
 ```
@@ -93,7 +107,7 @@ src/
 ├── app/                    # Next.js App Router routes
 │   ├── (app)/              # Authenticated app routes
 │   ├── (payload)/          # Payload admin route group
-│   ├── api/                # Auth + progress endpoints
+│   ├── api/                # Auth, progress and test-bank (questions/answers, questions/reset) endpoints
 │   └── sign-in/
 ├── collections/            # Payload collections
 ├── components/             # React UI
@@ -101,7 +115,8 @@ src/
 ├── lib/
 │   ├── auth/               # session helpers
 │   ├── i18n/               # cs/en dictionaries + provider
-│   └── learning/           # tutorial + learning algorithms
+│   ├── learning/           # tutorial + learning algorithms, test-bank deck logic
+│   └── questions/          # test-bank validation, answer outbox, session store, loaders
 ├── payload.config.ts
 ├── auth.ts                 # NextAuth (Google) config
 └── seed/seed-szz.ts        # one-shot legacy import
@@ -172,5 +187,5 @@ vercel deploy --prod
 ## Tests
 
 ```bash
-pnpm vitest          # unit tests for the learning algorithms
+pnpm vitest          # unit tests (learning algorithms, test bank, Card Markdown, MCP OAuth)
 ```
