@@ -333,7 +333,7 @@ export function QuestionSession({
                   {q.section ? <div className="text-xs text-[color:var(--color-text-faint)] mb-1">{q.section}</div> : null}
                   <p className="whitespace-pre-line">{q.stem}</p>
                   <p className="mt-2 text-sm text-[color:var(--color-good)] whitespace-pre-line">
-                    {OPTION_LETTERS[q.correct]}: {q.options[q.correct]?.text}
+                    ✓ {q.options[q.correct]?.text}
                   </p>
                 </li>
               ))}
@@ -494,7 +494,6 @@ export function QuestionSession({
             <button
               type="button"
               onClick={next}
-              autoFocus
               className="w-full min-h-14 rounded-xl bg-[color:var(--color-accent)] text-black font-semibold text-lg hover:bg-[color:var(--color-accent-bright)]"
             >
               {t('qb.next')} →

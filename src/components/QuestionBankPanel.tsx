@@ -238,7 +238,8 @@ export function QuestionBankPanel({
             {
               value: 'overall',
               label: t('qb.scope.overall'),
-              desc: `${t('qb.scope.overall.desc')} ${t('qb.masteredOf', { mastered: masteredInScope, total: inScope.length })}`,
+              desc: t('qb.scope.overall.desc'),
+              extra: t('qb.masteredOf', { mastered: masteredInScope, total: inScope.length }),
             },
           ]}
         />
@@ -358,7 +359,7 @@ function Choice<T extends string>({
   legend: string
   value: T
   onChange: (v: T) => void
-  options: Array<{ value: T; label: string; desc: string }>
+  options: Array<{ value: T; label: string; desc: string; extra?: string }>
 }) {
   return (
     <div role="radiogroup" aria-label={legend}>
@@ -380,6 +381,7 @@ function Choice<T extends string>({
           >
             <div className="font-medium">{o.label}</div>
             <div className="text-xs text-[color:var(--color-text-dim)] mt-0.5">{o.desc}</div>
+            {o.extra ? <div className="text-xs font-medium text-[color:var(--color-good)] mt-1">{o.extra}</div> : null}
           </button>
         ))}
       </div>
